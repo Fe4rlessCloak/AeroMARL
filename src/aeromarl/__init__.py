@@ -10,6 +10,14 @@ from aeromarl.config import (
     load_config,
 )
 from aeromarl.env import ACTION_DELTAS, DRONE_ACTIONS, AeroMARLEnv, Scenario
+from aeromarl.metrics import (
+    EpisodeMetrics,
+    MetricsSummary,
+    MetricSummary,
+    compute_episode_metrics,
+    summarize_episodes,
+    summarize_metrics,
+)
 from aeromarl.runner import EpisodeResult, Policy, Transition, run_episode
 
 __all__ = [
@@ -18,14 +26,20 @@ __all__ = [
     "AeroMARLEnv",
     "BaselineExplorer",
     "Config",
+    "EpisodeMetrics",
     "EpisodeResult",
+    "MetricSummary",
+    "MetricsSummary",
     "Policy",
     "RewardWeights",
     "Scenario",
     "Transition",
     "add_config_arguments",
     "build_parser",
+    "compute_episode_metrics",
     "config_from_args",
     "load_config",
     "run_episode",
+    "summarize_episodes",
+    "summarize_metrics",
 ]
