@@ -24,7 +24,7 @@ from aeromarl import (  # noqa: E402
     learned_playback_output_path,
     run_learned_playback,
 )
-from aeromarl.metrics import EpisodeMetrics  # noqa: E402
+from aeromarl.metrics import format_metrics  # noqa: E402,F401
 from aeromarl.render import DEFAULT_FPS, DEFAULT_RESULTS_DIR  # noqa: E402
 
 
@@ -82,23 +82,6 @@ def build_learned_playback_parser() -> argparse.ArgumentParser:
         help=f"GIF playback frames per second (default: {DEFAULT_FPS})",
     )
     return parser
-
-
-def format_metrics(metrics: EpisodeMetrics) -> str:
-    if metrics.mission_efficiency is None:
-        efficiency = "not completed (all survivors not found)"
-    else:
-        unit = "step" if metrics.mission_efficiency == 1 else "steps"
-        efficiency = f"{metrics.mission_efficiency} {unit}"
-    return "\n".join(
-        [
-            f"Survivor detection rate: {metrics.survivor_detection_rate:.3f}",
-            f"Exploration coverage: {metrics.exploration_coverage:.3f}",
-            f"Mission efficiency: {efficiency}",
-            f"Redundant exploration: {metrics.redundant_exploration:.3f}",
-            f"Collision frequency: {float(metrics.collision_frequency):.3f}",
-        ]
-    )
 
 
 def main(argv=None) -> int:

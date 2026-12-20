@@ -76,9 +76,21 @@ _SUMMARY_CSV_FIELDS = (
 )
 
 
-@dataclass(frozen=True)
+_UNSET = object()
+
+
+@dataclass(frozen=True, init=False)
 class EpisodeEvaluation:
-    """One evaluated scenario episode with its Part 1 metrics."""
+    """One evaluated scenario episode retaining its Part 1 metrics object.
+
+    The five measures live on :attr:`metrics` (an
+    :class:`~aeromarl.metrics.EpisodeMetrics`) and are flattened only for
+    serialization (``to_dict`` / CSV rows). The flattened attribute names
+    remain as read-only properties, and the legacy flattened constructor
+    keywords are still accepted, so existing callers
+    (``episode.survivor_detection_rate``, ``EpisodeEvaluation(...,
+    survivor_detection_rate=..., ...)``) keep working.
+    """
 
     method: str
     role: str
@@ -90,11 +102,94 @@ class EpisodeEvaluation:
     found_count: int
     total_survivors: int
     total_reward: float
-    survivor_detection_rate: float
-    exploration_coverage: float
-    mission_efficiency: int | None
-    redundant_exploration: float
-    collision_frequency: int
+    metrics: EpisodeMetrics
+
+    def __init__(
+        self,
+        method: str,
+        role: str,
+        preset: str,
+        split: str,
+        seed: int,
+        steps: int,
+        done: bool,
+        found_count: int,
+        total_survivors: int,
+        total_reward: float,
+        metrics: EpisodeMetrics | None = None,
+        *,
+        survivor_detection_rate: Any = _UNSET,
+        exploration_coverage: Any = _UNSET,
+        mission_efficiency: Any = _UNSET,
+        redundant_exploration: Any = _UNSET,
+        collision_frequency: Any = _UNSET,
+    ) -> None:
+        flattened = {
+            "survivor_detection_rate": survivor_detection_rate,
+            "exploration_coverage": exploration_coverage,
+            "mission_efficiency": mission_efficiency,
+            "redundant_exploration": redundant_exploration,
+            "collision_frequency": collision_frequency,
+        }
+        provided = {
+            name: value
+            for name, value in flattened.items()
+            if value is not _UNSET
+        }
+        if metrics is not None:
+            if not isinstance(metrics, EpisodeMetrics):
+                raise TypeError(
+                    "metrics must be an EpisodeMetrics instance"
+                )
+            if provided:
+                # ``replace(episode, survivor_detection_rate=...)`` passes
+                # the current metrics plus the override; merge them.
+                values = {
+                    name: getattr(metrics, name) for name in METRIC_NAMES
+                }
+                values.update(provided)
+                metrics = EpisodeMetrics(**values)
+        else:
+            missing = [name for name in METRIC_NAMES if name not in provided]
+            if missing:
+                raise TypeError(
+                    "EpisodeEvaluation requires metrics=... or the five "
+                    f"flattened metric fields; missing: {', '.join(missing)}"
+                )
+            metrics = EpisodeMetrics(
+                **{name: provided[name] for name in METRIC_NAMES}
+            )
+        object.__setattr__(self, "method", method)
+        object.__setattr__(self, "role", role)
+        object.__setattr__(self, "preset", preset)
+        object.__setattr__(self, "split", split)
+        object.__setattr__(self, "seed", seed)
+        object.__setattr__(self, "steps", steps)
+        object.__setattr__(self, "done", done)
+        object.__setattr__(self, "found_count", found_count)
+        object.__setattr__(self, "total_survivors", total_survivors)
+        object.__setattr__(self, "total_reward", total_reward)
+        object.__setattr__(self, "metrics", metrics)
+
+    @property
+    def survivor_detection_rate(self) -> float:
+        return self.metrics.survivor_detection_rate
+
+    @property
+    def exploration_coverage(self) -> float:
+        return self.metrics.exploration_coverage
+
+    @property
+    def mission_efficiency(self) -> int | None:
+        return self.metrics.mission_efficiency
+
+    @property
+    def redundant_exploration(self) -> float:
+        return self.metrics.redundant_exploration
+
+    @property
+    def collision_frequency(self) -> int:
+        return self.metrics.collision_frequency
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-friendly record with per-episode metrics."""
@@ -111,14 +206,21 @@ class EpisodeEvaluation:
             "total_survivors": self.total_survivors,
             "total_reward": self.total_reward,
             "metrics": {
-                name: getattr(self, name) for name in METRIC_NAMES
+                name: getattr(self.metrics, name) for name in METRIC_NAMES
             },
         }
 
 
 @dataclass(frozen=True)
 class EvaluationSummary:
-    """Method/role labels plus the shared metric summary object."""
+    """Method/role labels plus the shared metric summary object.
+
+    Compatibility view retained for existing callers that read
+    ``summary.episode_count`` / ``summary.survivor_detection_rate`` etc.
+    New code should use :attr:`MethodEvaluation.metrics_summary` (the
+    :class:`~aeromarl.metrics.MetricsSummary` directly) instead of
+    reaching these forwarding properties.
+    """
 
     method: str
     role: str
@@ -153,9 +255,31 @@ class EvaluationSummary:
         return self.metrics.collision_frequency
 
 
-@dataclass(frozen=True)
+def _as_metrics_summary(
+    value: MetricsSummary | EvaluationSummary,
+) -> MetricsSummary:
+    if isinstance(value, MetricsSummary):
+        return value
+    if isinstance(value, EvaluationSummary):
+        return value.metrics
+    raise TypeError(
+        "expected a MetricsSummary (or legacy EvaluationSummary)"
+    )
+
+
+@dataclass(frozen=True, init=False)
 class MethodEvaluation:
-    """Per-episode metrics and summary for one method on one scenario split."""
+    """Per-episode metrics and summary for one method on one scenario split.
+
+    The aggregate lives directly on :attr:`metrics_summary` (a
+    :class:`~aeromarl.metrics.MetricsSummary`). :attr:`summary` is retained
+    as a compatibility view returning an :class:`EvaluationSummary`
+    because existing callers in ``final_evaluation``/``training`` read
+    ``method.summary.episode_count``, ``method.summary.metrics`` and the
+    metric forwarding properties; removing it outright would break them.
+    The legacy ``summary=EvaluationSummary(...)`` constructor keyword is
+    still accepted and unwraps to ``metrics_summary``.
+    """
 
     method: str
     role: str
@@ -163,8 +287,61 @@ class MethodEvaluation:
     split: str
     seeds: tuple[int, ...]
     episodes: tuple[EpisodeEvaluation, ...]
-    summary: EvaluationSummary
+    metrics_summary: MetricsSummary
     metadata: CheckpointMetadata | Mapping[str, Any] | None = None
+
+    def __init__(
+        self,
+        method: str,
+        role: str,
+        preset: str,
+        split: str,
+        seeds: tuple[int, ...],
+        episodes: tuple[EpisodeEvaluation, ...],
+        metrics_summary: MetricsSummary | EvaluationSummary | None = None,
+        metadata: CheckpointMetadata | Mapping[str, Any] | None = None,
+        *,
+        summary: MetricsSummary | EvaluationSummary | None = None,
+        metrics: MetricsSummary | EvaluationSummary | None = None,
+    ) -> None:
+        # ``summary=``/``metrics=`` are compatibility aliases; they take
+        # precedence so ``replace(method, summary=...)`` works even though
+        # replace also passes the current ``metrics_summary`` field.
+        if summary is not None:
+            resolved = _as_metrics_summary(summary)
+        elif metrics is not None:
+            resolved = _as_metrics_summary(metrics)
+        elif metrics_summary is not None:
+            resolved = _as_metrics_summary(metrics_summary)
+        else:
+            raise TypeError(
+                "MethodEvaluation requires metrics_summary=... "
+                "(or the legacy summary=...)"
+            )
+        object.__setattr__(self, "method", method)
+        object.__setattr__(self, "role", role)
+        object.__setattr__(self, "preset", preset)
+        object.__setattr__(self, "split", split)
+        object.__setattr__(self, "seeds", seeds)
+        object.__setattr__(self, "episodes", episodes)
+        object.__setattr__(self, "metrics_summary", resolved)
+        object.__setattr__(self, "metadata", metadata)
+
+    @property
+    def summary(self) -> EvaluationSummary:
+        """Compatibility view; prefer :attr:`metrics_summary` directly."""
+
+        return EvaluationSummary(
+            method=self.method,
+            role=self.role,
+            metrics=self.metrics_summary,
+        )
+
+    @property
+    def metrics(self) -> MetricsSummary:
+        """Alias for :attr:`metrics_summary` (mirrors EvaluationSummary.metrics)."""
+
+        return self.metrics_summary
 
 
 def _resolve_seeds(
@@ -217,11 +394,7 @@ def _evaluate_method(
                 total_reward=float(result.total_rewards[0])
                 if result.total_rewards
                 else 0.0,
-                survivor_detection_rate=metrics.survivor_detection_rate,
-                exploration_coverage=metrics.exploration_coverage,
-                mission_efficiency=metrics.mission_efficiency,
-                redundant_exploration=metrics.redundant_exploration,
-                collision_frequency=metrics.collision_frequency,
+                metrics=metrics,
             )
         )
 
@@ -233,11 +406,7 @@ def _evaluate_method(
         split=split,
         seeds=seeds,
         episodes=tuple(episodes),
-        summary=EvaluationSummary(
-            method=method,
-            role=role,
-            metrics=summary,
-        ),
+        metrics_summary=summary,
         metadata=metadata,
     )
 
@@ -291,7 +460,7 @@ class ComparisonResult:
 def _evaluation_payload(result: ComparisonResult) -> dict[str, Any]:
     methods_payload: list[dict[str, Any]] = []
     for method in result.methods:
-        summary = method.summary
+        summary = method.metrics_summary
         methods_payload.append(
             {
                 "method": method.method,
@@ -329,6 +498,8 @@ def _write_episodes_csv(path: Path, result: ComparisonResult) -> None:
         writer.writeheader()
         for method in result.methods:
             for episode in method.episodes:
+                # Flatten the retained EpisodeMetrics only for this row.
+                metrics = episode.metrics
                 writer.writerow(
                     {
                         "method": episode.method,
@@ -342,20 +513,20 @@ def _write_episodes_csv(path: Path, result: ComparisonResult) -> None:
                         "total_survivors": episode.total_survivors,
                         "total_reward": csv_float(episode.total_reward),
                         "survivor_detection_rate": csv_float(
-                            episode.survivor_detection_rate
+                            metrics.survivor_detection_rate
                         ),
                         "exploration_coverage": csv_float(
-                            episode.exploration_coverage
+                            metrics.exploration_coverage
                         ),
                         "mission_efficiency": (
                             ""
-                            if episode.mission_efficiency is None
-                            else episode.mission_efficiency
+                            if metrics.mission_efficiency is None
+                            else metrics.mission_efficiency
                         ),
                         "redundant_exploration": csv_float(
-                            episode.redundant_exploration
+                            metrics.redundant_exploration
                         ),
-                        "collision_frequency": episode.collision_frequency,
+                        "collision_frequency": metrics.collision_frequency,
                     }
                 )
 
@@ -367,7 +538,7 @@ def _write_summary_csv(path: Path, result: ComparisonResult) -> None:
         )
         writer.writeheader()
         for method in result.methods:
-            summary = method.summary
+            summary = method.metrics_summary
             row: dict[str, Any] = {
                 "method": method.method,
                 "role": method.role,

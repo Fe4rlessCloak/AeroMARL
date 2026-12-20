@@ -377,11 +377,27 @@ def test_adapter_handles_independent_episode_endings_and_atomic_steps():
 
     adapter.envs[0].reset(seed=1)
     adapter.envs[1].reset(seed=0)
+    env0_before = (
+        list(adapter.envs[0].drone_positions),
+        adapter.envs[0].covered.copy(),
+        [memory.copy() for memory in adapter.envs[0].memories],
+        adapter.envs[0].open_cell_observations,
+        adapter.envs[0].seed,
+    )
     adapter.envs[1].step = failing_step
     with pytest.raises(RuntimeError, match="simulated"):
         adapter.step([["stay", "stay"], ["stay", "stay"]])
     assert adapter.envs[0].steps == 0
     assert adapter.envs[1].steps == 0
+    # Rollback restores the full env-owned snapshot, not just the clock.
+    assert adapter.envs[0].drone_positions == env0_before[0]
+    assert np.array_equal(adapter.envs[0].covered, env0_before[1])
+    for memory, expected in zip(adapter.envs[0].memories, env0_before[2]):
+        assert np.array_equal(memory, expected)
+    assert (
+        adapter.envs[0].open_cell_observations == env0_before[3]
+    )
+    assert adapter.envs[0].seed == env0_before[4]
     adapter.envs[1].step = real_step
 
 

@@ -28,7 +28,7 @@ from aeromarl import (  # noqa: E402
     config_from_args,
     run_episode,
 )
-from aeromarl.metrics import EpisodeMetrics  # noqa: E402
+from aeromarl.metrics import EpisodeMetrics, format_metrics  # noqa: E402,F401
 from aeromarl.render import (  # noqa: E402
     DEFAULT_FPS,
     DEFAULT_RESULTS_DIR,
@@ -151,23 +151,6 @@ def run_demo(
         encoding="utf-8",
     )
     return result, metrics, output_path, seed
-
-
-def format_metrics(metrics: EpisodeMetrics) -> str:
-    if metrics.mission_efficiency is None:
-        efficiency = "not completed (all survivors not found)"
-    else:
-        unit = "step" if metrics.mission_efficiency == 1 else "steps"
-        efficiency = f"{metrics.mission_efficiency} {unit}"
-    return "\n".join(
-        [
-            f"Survivor detection rate: {metrics.survivor_detection_rate:.3f}",
-            f"Exploration coverage: {metrics.exploration_coverage:.3f}",
-            f"Mission efficiency: {efficiency}",
-            f"Redundant exploration: {metrics.redundant_exploration:.3f}",
-            f"Collision frequency: {float(metrics.collision_frequency):.3f}",
-        ]
-    )
 
 
 def main(argv=None) -> int:
