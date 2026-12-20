@@ -223,3 +223,40 @@ def test_demo_cli_overrides_yaml_config(tmp_path: Path):
     assert config.seed == 9
     assert config.drones == 2
     assert args.output == tmp_path / "out.gif"
+
+
+def test_demo_cli_frontier_path_overlay_defaults_on_and_can_be_disabled(tmp_path: Path):
+    module = runpy.run_path(str(SCRIPT), run_name="run_demo_test_module")
+    parser = module["build_demo_parser"]()
+
+    default_args = parser.parse_args([])
+    disabled_args = parser.parse_args(["--no-frontier-paths"])
+
+    assert default_args.show_frontier_paths is True
+    assert disabled_args.show_frontier_paths is False
+
+    output_path = tmp_path / "no_overlay.gif"
+    completed = run_demo_cli(
+        "--size",
+        "8",
+        "--wall-density",
+        "0.0",
+        "--drones",
+        "2",
+        "--survivors",
+        "1",
+        "--sensor-radius",
+        "1",
+        "--steps",
+        "3",
+        "--seed",
+        "5",
+        "--no-frontier-paths",
+        "--output",
+        str(output_path),
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert output_path.exists()
+    assert output_path.stat().st_size > 0
+    assert output_path.with_suffix(".json").exists()

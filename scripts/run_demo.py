@@ -60,6 +60,16 @@ def build_demo_parser() -> argparse.ArgumentParser:
         default=DEFAULT_FPS,
         help=f"GIF playback frames per second (default: {DEFAULT_FPS})",
     )
+    parser.add_argument(
+        "--frontier-paths",
+        dest="show_frontier_paths",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "draw each drone's planned path to its nearest frontier on every "
+            "GIF frame (default: enabled; use --no-frontier-paths to disable)"
+        ),
+    )
     return parser
 
 
@@ -111,6 +121,7 @@ def run_demo(
     output_path: Path | str | None = None,
     *,
     fps: float = DEFAULT_FPS,
+    show_frontier_paths: bool = True,
 ):
     """Run one seeded baseline episode, write GIF + metrics, and return results."""
 
@@ -122,7 +133,12 @@ def run_demo(
     environment = AeroMARLEnv(config)
     result = run_episode(environment, BaselineExplorer(), seed=seed)
     metrics = compute_episode_metrics(result)
-    render_gif(result, output_path, fps=fps)
+    render_gif(
+        result,
+        output_path,
+        fps=fps,
+        show_frontier_paths=show_frontier_paths,
+    )
     metrics_path = metrics_output_path(output_path)
     metrics_path.parent.mkdir(parents=True, exist_ok=True)
     metrics_path.write_text(
@@ -160,7 +176,10 @@ def main(argv=None) -> int:
     try:
         config = config_from_args(args)
         result, metrics, output_path, seed = run_demo(
-            config, args.output, fps=args.fps
+            config,
+            args.output,
+            fps=args.fps,
+            show_frontier_paths=args.show_frontier_paths,
         )
     except ValueError as error:
         parser.error(str(error))

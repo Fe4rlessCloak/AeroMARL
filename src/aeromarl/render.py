@@ -2,9 +2,11 @@
 
 The renderer consumes a recorded :class:`~aeromarl.runner.EpisodeResult` and
 writes an animated GIF showing walls, open cells, covered-cell highlights,
-distinct drone colours (with optional short trails), faint unfound survivors,
-clearly marked found survivors, a legend, and a step counter. It uses the
-Agg canvas directly, so no interactive display or GUI backend is required.
+distinct drone colours (with optional short trails), each drone's recalculated
+planned path to its nearest frontier (using that frame's recorded observations),
+faint unfound survivors, clearly marked found survivors, a legend, and a step
+counter. It uses the Agg canvas directly, so no interactive display or GUI
+backend is required.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 
+from aeromarl.baseline import planned_frontier_path
 from aeromarl.runner import EpisodeResult
 
 OPEN_COLOR = "#f7f7f2"
@@ -89,6 +92,17 @@ def _frame_infos(result: EpisodeResult) -> list[Mapping[str, Any]]:
     return [result.initial_info, *(transition.info for transition in result.transitions)]
 
 
+def _frame_observations(
+    result: EpisodeResult,
+) -> list[list[dict[str, Any]]]:
+    """Per-frame observations: reset observations, then each next observation."""
+
+    return [
+        result.initial_observations,
+        *(transition.next_observations for transition in result.transitions),
+    ]
+
+
 def _plot_cells(axis: Any, cells: list[tuple[int, int]], **kwargs: Any) -> None:
     if not cells:
         return
@@ -106,11 +120,16 @@ def render_gif(
     fps: float = DEFAULT_FPS,
     show_trails: bool = True,
     trail_length: int = DEFAULT_TRAIL_LENGTH,
+    show_frontier_paths: bool = True,
 ) -> Path:
     """Render ``result`` to an animated GIF and return the written path.
 
     When ``output_path`` is omitted, the GIF is written under the results
-    folder as ``<results_dir>/playback_seed_<seed>.gif``.
+    folder as ``<results_dir>/playback_seed_<seed>.gif``. With
+    ``show_frontier_paths`` enabled (the default), each frame overlays every
+    drone's planned path to its nearest frontier as a dashed line in the
+    drone's colour plus a target marker, recalculated from that frame's
+    recorded observations.
     """
 
     if not math.isfinite(fps) or fps <= 0:
@@ -127,6 +146,7 @@ def render_gif(
     path.parent.mkdir(parents=True, exist_ok=True)
 
     frames = _frame_infos(result)
+    observations_by_frame = _frame_observations(result)
     if not frames:
         raise ValueError("recorded episode has no frames to render")
 
@@ -255,6 +275,34 @@ def render_gif(
                         alpha=0.5,
                         zorder=3,
                     )
+
+        if show_frontier_paths:
+            frame_observations = observations_by_frame[frame_index]
+            for index in range(drone_count):
+                path = planned_frontier_path(frame_observations[index])
+                if not path:
+                    continue
+                if len(path) > 1:
+                    axis.plot(
+                        [col for _, col in path],
+                        [row for row, _ in path],
+                        color=colors[index],
+                        linestyle="--",
+                        linewidth=1.8,
+                        alpha=0.95,
+                        zorder=4,
+                    )
+                target_row, target_col = path[-1]
+                axis.scatter(
+                    [target_col],
+                    [target_row],
+                    marker="D",
+                    s=70,
+                    facecolors="none",
+                    edgecolors=colors[index],
+                    linewidths=1.8,
+                    zorder=5,
+                )
 
         found = set(info["found_survivors"])
         survivors = set(info["survivors"])
