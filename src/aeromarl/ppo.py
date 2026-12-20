@@ -17,6 +17,10 @@ from typing import Any, Mapping
 import torch
 
 from aeromarl.adapter import ActorBatch, CriticBatch
+from aeromarl.validation import (
+    validate_finite_number,
+    validate_positive_int,
+)
 from aeromarl.encoding import (
     ACTOR_MEMORY_CHANNELS,
     ACTOR_SENSOR_CHANNELS,
@@ -52,46 +56,48 @@ class PPOConfig:
         object.__setattr__(
             self,
             "discount",
-            _validate_finite_number(
+            validate_finite_number(
                 self.discount, "discount", minimum=0.0, maximum=1.0
             ),
         )
         object.__setattr__(
             self,
             "gae_lambda",
-            _validate_finite_number(
+            validate_finite_number(
                 self.gae_lambda, "gae_lambda", minimum=0.0, maximum=1.0
             ),
         )
         object.__setattr__(
             self,
             "clip_range",
-            _validate_finite_number(
+            validate_finite_number(
                 self.clip_range, "clip_range", minimum=0.0
             ),
         )
-        object.__setattr__(self, "epochs", _validate_positive_int(self.epochs, "epochs"))
+        object.__setattr__(
+            self, "epochs", validate_positive_int(self.epochs, "epochs")
+        )
         object.__setattr__(
             self,
             "minibatches",
-            _validate_positive_int(self.minibatches, "minibatches"),
+            validate_positive_int(self.minibatches, "minibatches"),
         )
         object.__setattr__(
             self,
             "entropy_coef",
-            _validate_finite_number(
+            validate_finite_number(
                 self.entropy_coef, "entropy_coef", minimum=0.0
             ),
         )
         object.__setattr__(
             self,
             "value_coef",
-            _validate_finite_number(self.value_coef, "value_coef", minimum=0.0),
+            validate_finite_number(self.value_coef, "value_coef", minimum=0.0),
         )
         object.__setattr__(
             self,
             "learning_rate",
-            _validate_finite_number(
+            validate_finite_number(
                 self.learning_rate, "learning_rate", minimum=0.0
             ),
         )
@@ -100,7 +106,7 @@ class PPOConfig:
         object.__setattr__(
             self,
             "max_grad_norm",
-            _validate_finite_number(
+            validate_finite_number(
                 self.max_grad_norm, "max_grad_norm", minimum=0.0
             ),
         )
@@ -166,38 +172,8 @@ def broadcast_advantages(
         raise TypeError("advantages must be a torch.Tensor")
     if advantages.ndim < 1:
         raise ValueError("advantages must have at least one dimension")
-    if isinstance(num_drones, bool) or not isinstance(num_drones, int):
-        raise ValueError("num_drones must be a positive integer")
-    if num_drones < 1:
-        raise ValueError("num_drones must be at least 1")
+    num_drones = validate_positive_int(num_drones, "num_drones")
     return advantages.unsqueeze(-1).expand(*advantages.shape, num_drones)
-
-
-def _validate_finite_number(
-    value: object,
-    label: str,
-    *,
-    minimum: float | None = None,
-    maximum: float | None = None,
-) -> float:
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, (int, float))
-        or not math.isfinite(float(value))
-    ):
-        raise ValueError(f"{label} must be a finite number")
-    resolved = float(value)
-    if minimum is not None and resolved < minimum:
-        raise ValueError(f"{label} must be at least {minimum}")
-    if maximum is not None and resolved > maximum:
-        raise ValueError(f"{label} must be at most {maximum}")
-    return resolved
-
-
-def _validate_positive_int(value: object, label: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{label} must be a positive integer")
-    return int(value)
 
 
 def compute_gae(
@@ -233,8 +209,8 @@ def compute_gae(
             raise ValueError(f"{name} must have a time dimension")
         if tensor.shape != rewards.shape:
             raise ValueError(f"{name} shape must match rewards shape")
-    discount = _validate_finite_number(discount, "discount", minimum=0.0)
-    gae_lambda = _validate_finite_number(gae_lambda, "gae_lambda", minimum=0.0)
+    discount = validate_finite_number(discount, "discount", minimum=0.0)
+    gae_lambda = validate_finite_number(gae_lambda, "gae_lambda", minimum=0.0)
     if discount > 1.0:
         raise ValueError("discount must be between 0 and 1")
     if gae_lambda > 1.0:
@@ -318,7 +294,7 @@ def clipped_surrogate_loss(
     advantages = _validate_float_tensor(advantages, "advantages")
     _validate_same_shape(log_probs, old_log_probs, "log_probs", "old_log_probs")
     _validate_same_shape(log_probs, advantages, "log_probs", "advantages")
-    clip_range = _validate_finite_number(
+    clip_range = validate_finite_number(
         clip_range, "clip_range", minimum=0.0
     )
     ratio = torch.exp(log_probs - old_log_probs)
@@ -371,10 +347,10 @@ def compute_ppo_loss(
     - entropy_coef * mean(entropy)``.
     """
 
-    entropy_coef = _validate_finite_number(
+    entropy_coef = validate_finite_number(
         entropy_coef, "entropy_coef", minimum=0.0
     )
-    value_coef = _validate_finite_number(
+    value_coef = validate_finite_number(
         value_coef, "value_coef", minimum=0.0
     )
     actor = clipped_surrogate_loss(

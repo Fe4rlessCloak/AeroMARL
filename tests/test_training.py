@@ -10,10 +10,10 @@ import pytest
 import torch
 
 from aeromarl import (
-    LearnedPolicy,
+    PPOConfig,
     config_to_dict,
     load_checkpoint,
-    load_config,
+    preset_config,
 )
 from aeromarl.adapter import TrainingEnvAdapter
 from aeromarl.networks import NetworkConfig
@@ -28,17 +28,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 TRAIN_SCRIPT = REPO_ROOT / "scripts" / "train.py"
 
 
-def tiny_env_config():
-    return load_config(
-        overrides={
-            "size": 5,
-            "wall_density": 0.0,
-            "drones": 2,
-            "survivors": 1,
-            "sensor_radius": 1,
-            "step_limit": 3,
-        }
-    )
+def training_smoke_devices():
+    devices = ["cpu"]
+    if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+        devices.append("mps")
+    return devices
 
 
 def tiny_network_config():
@@ -68,11 +62,10 @@ def tiny_training_config(**overrides):
     return TrainingConfig(**values)
 
 
-def run_tiny_training(tmp_path, *, name="run", **overrides):
+def run_tiny_training(tmp_path, *, name="run", device="cpu", **overrides):
     return run_training(
         tiny_training_config(**overrides),
-        env_config=tiny_env_config(),
-        device="cpu",
+        device=device,
         results_dir=tmp_path / name,
         code_commit="test-commit",
         network_config=tiny_network_config(),
@@ -117,6 +110,10 @@ def test_training_config_exposes_budget_rollout_hyperparameters_and_cadence():
     assert ppo.learning_rate == config.learning_rate
     assert ppo.discount == config.discount
     assert ppo.gae_lambda == config.gae_lambda
+
+
+def test_training_config_inherits_ppo_defaults_from_ppo_config():
+    assert TrainingConfig().ppo_config == PPOConfig()
 
 
 def test_training_config_loads_yaml_and_applies_overrides(tmp_path: Path):
@@ -204,14 +201,20 @@ def test_validation_rank_key_orders_detection_then_coverage_then_lower_efficienc
     assert earlier < later
 
 
-def test_run_training_smoke_writes_checkpoint_logs_csv_and_learning_curve(tmp_path):
-    result = run_tiny_training(tmp_path)
-    results_dir = tmp_path / "run"
+@pytest.mark.parametrize("device", training_smoke_devices())
+def test_run_training_smoke_writes_checkpoint_logs_csv_and_learning_curve(
+    tmp_path, device
+):
+    result = run_tiny_training(
+        tmp_path, name=f"run_{device}", device=device
+    )
+    results_dir = tmp_path / f"run_{device}"
+    canonical_env_config = preset_config("default")
 
     assert result.environment_steps == 4
     assert result.total_environment_steps == 4
     assert result.seed == 0
-    assert result.device == "cpu"
+    assert result.device == device
     assert result.code_commit == "test-commit"
     assert result.wall_clock_seconds >= 0.0
     assert math.isfinite(result.wall_clock_seconds)
@@ -270,19 +273,23 @@ def test_run_training_smoke_writes_checkpoint_logs_csv_and_learning_curve(tmp_pa
 
     loaded = load_checkpoint(
         result.checkpoint_path,
-        device="cpu",
+        device=device,
         expected_preset="default",
-        expected_config=tiny_env_config(),
+        expected_config=canonical_env_config,
     )
     metadata = loaded.metadata
     assert metadata.preset == "default"
     assert metadata.training_seed == 0
-    assert metadata.config == config_to_dict(tiny_env_config())
+    assert metadata.config == config_to_dict(canonical_env_config)
+    assert metadata.training_config == result.config.to_dict()
+    assert set(metadata.training_config) == set(result.config.to_dict())
     assert metadata.code_commit == "test-commit"
-    assert metadata.device == "cpu"
-    assert metadata.environment_steps == result.environment_steps
+    assert metadata.device == device
+    assert metadata.environment_steps == (
+        result.best_validation.environment_steps
+    )
     assert metadata.wall_clock_seconds == pytest.approx(
-        result.wall_clock_seconds
+        result.best_validation.wall_clock_seconds
     )
     assert isinstance(metadata.timestamp, str) and metadata.timestamp
 
@@ -299,7 +306,9 @@ def test_run_training_smoke_writes_checkpoint_logs_csv_and_learning_curve(tmp_pa
     assert payload["code_commit"] == "test-commit"
     assert payload["environment_steps"] == 4
     assert payload["config"] == result.config.to_dict()
-    assert payload["environment_config"] == config_to_dict(tiny_env_config())
+    assert payload["environment_config"] == config_to_dict(
+        canonical_env_config
+    )
     assert payload["validation_seeds"] == [5000]
     assert len(payload["updates"]) == 1
     assert len(payload["validations"]) == 2
@@ -392,7 +401,9 @@ def test_run_training_is_reproducible_for_the_same_seed(tmp_path):
         for name in first_state:
             assert torch.equal(first_state[name], second_state[name])
 
-    batch = TrainingEnvAdapter(tiny_env_config(), num_envs=2).reset([1, 2])
+    batch = TrainingEnvAdapter(
+        preset_config("default"), num_envs=2
+    ).reset([1, 2])
     assert torch.equal(
         loaded_first.deterministic_action_indices(batch.actor),
         loaded_second.deterministic_action_indices(batch.actor),
@@ -445,7 +456,6 @@ def test_run_training_fails_fast_for_unavailable_device_before_artifacts(
     with pytest.raises(ValueError, match="CUDA"):
         run_training(
             tiny_training_config(),
-            env_config=tiny_env_config(),
             device="cuda",
             results_dir=results_dir,
             code_commit="test-commit",
@@ -466,7 +476,6 @@ def test_run_training_rejects_invalid_device_and_unavailable_mps_early(
         with pytest.raises(ValueError, match=match):
             run_training(
                 tiny_training_config(),
-                env_config=tiny_env_config(),
                 device=device,
                 results_dir=results_dir,
                 code_commit="test-commit",
@@ -481,7 +490,6 @@ def test_run_training_defaults_results_under_git_ignored_results_area(
     monkeypatch.chdir(tmp_path)
     result = run_training(
         tiny_training_config(seed=2),
-        env_config=tiny_env_config(),
         device="cpu",
         code_commit="test-commit",
         network_config=tiny_network_config(),
@@ -506,12 +514,34 @@ def run_train_cli(*args, cwd=REPO_ROOT, extra_env=None):
     )
 
 
-def test_training_cli_smoke_runs_from_config_and_writes_artifacts(tmp_path):
-    env_yaml = tmp_path / "env.yaml"
-    env_yaml.write_text(
-        "size: 5\nwall_density: 0.0\ndrones: 2\nsurvivors: 1\n"
-        "sensor_radius: 1\nstep_limit: 2\n"
+def test_training_checkpoint_metadata_records_selected_validation_state(
+    tmp_path,
+):
+    result = run_tiny_training(
+        tmp_path,
+        name="selected",
+        total_environment_steps=4,
+        validation_interval_steps=4,
+        learning_rate=1e-12,
+        validate_at_start=True,
     )
+
+    assert result.best_validation is result.validations[0]
+    assert result.best_validation.environment_steps == 0
+    assert result.environment_steps == 4
+    loaded = load_checkpoint(result.checkpoint_path, device="cpu")
+    assert loaded.metadata.environment_steps == 0
+    assert loaded.metadata.environment_steps == (
+        result.best_validation.environment_steps
+    )
+    assert loaded.metadata.wall_clock_seconds == pytest.approx(
+        result.best_validation.wall_clock_seconds
+    )
+    assert loaded.metadata.wall_clock_seconds < result.wall_clock_seconds
+    assert loaded.metadata.training_config == result.config.to_dict()
+
+
+def test_training_cli_smoke_runs_from_config_and_writes_artifacts(tmp_path):
     config_yaml = tmp_path / "train.yaml"
     config_yaml.write_text(
         "preset: default\nseed: 1\ntotal_environment_steps: 4\n"
@@ -527,8 +557,6 @@ def test_training_cli_smoke_runs_from_config_and_writes_artifacts(tmp_path):
     completed = run_train_cli(
         "--config",
         str(config_yaml),
-        "--env-config",
-        str(env_yaml),
         "--seed",
         "3",
         "--device",
@@ -541,18 +569,53 @@ def test_training_cli_smoke_runs_from_config_and_writes_artifacts(tmp_path):
     assert "checkpoint" in completed.stdout.lower()
     checkpoint_path = results_dir / "checkpoint.pt"
     assert checkpoint_path.is_file()
-    assert (results_dir / "training_log.json").is_file()
+    log_path = results_dir / "training_log.json"
+    assert log_path.is_file()
     assert (results_dir / "updates.csv").is_file()
     assert (results_dir / "validation_metrics.csv").is_file()
     assert (results_dir / "learning_curves.png").is_file()
+    canonical_config = preset_config("default")
     loaded = load_checkpoint(
         checkpoint_path,
         device="cpu",
-        expected_config=load_config(env_yaml),
+        expected_preset="default",
+        expected_config=canonical_config,
     )
+    payload = json.loads(log_path.read_text(encoding="utf-8"))
     assert loaded.metadata.training_seed == 3
-    assert loaded.metadata.environment_steps == 4
+    assert loaded.metadata.environment_steps == (
+        payload["best_validation"]["environment_steps"]
+    )
     assert loaded.metadata.device == "cpu"
+    assert loaded.metadata.config == config_to_dict(canonical_config)
+    assert loaded.metadata.training_config == payload["config"]
+    assert payload["environment_config"] == config_to_dict(canonical_config)
+
+
+def test_training_cli_rejects_environment_config_override(tmp_path):
+    env_yaml = tmp_path / "env.yaml"
+    env_yaml.write_text(
+        "size: 5\nwall_density: 0.0\ndrones: 2\nsurvivors: 1\n"
+        "sensor_radius: 1\nstep_limit: 2\n"
+    )
+    results_dir = tmp_path / "cli_results"
+
+    completed = run_train_cli(
+        "--env-config",
+        str(env_yaml),
+        "--preset",
+        "default",
+        "--total-environment-steps",
+        "4",
+        "--device",
+        "cpu",
+        "--results-dir",
+        str(results_dir),
+    )
+
+    assert completed.returncode != 0
+    assert "unrecognized" in completed.stderr.lower()
+    assert not results_dir.exists()
 
 
 def test_training_cli_fails_fast_when_requested_accelerator_unavailable(tmp_path):

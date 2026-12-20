@@ -9,7 +9,6 @@ from aeromarl import (
     EpisodeResult,
     Scenario,
     compute_episode_metrics,
-    load_config,
     run_episode,
     summarize_episodes,
 )
@@ -17,14 +16,15 @@ from aeromarl.adapter import TrainingEnvAdapter
 from aeromarl.encoding import ActorEncoding, CriticEncoding
 from aeromarl.policy import (
     ActionSample,
-    LearnedPolicy,
     action_names,
     action_log_probs_and_entropies,
     deterministic_actions,
     resolve_device,
     sample_actions,
 )
-from support import ScenarioEnv, open_map
+from support import ScenarioEnv, make_test_policy, open_map
+
+make_policy = make_test_policy
 
 
 def test_sample_actions_returns_per_drone_log_probs_and_entropies():
@@ -88,6 +88,32 @@ def test_action_log_probs_and_entropies_match_hand_calculation():
     )
 
 
+def test_entropy_and_gradients_are_finite_for_extreme_finite_logits():
+    logits = torch.tensor([120.0, 0.0, 0.0, 0.0, 0.0], requires_grad=True)
+
+    log_probs, entropies = action_log_probs_and_entropies(
+        logits, torch.tensor(0)
+    )
+
+    assert torch.isfinite(log_probs).all()
+    assert torch.isfinite(entropies).all()
+    assert torch.allclose(entropies, torch.zeros(()), atol=1e-6)
+    entropies.sum().backward()
+    assert logits.grad is not None
+    assert torch.isfinite(logits.grad).all()
+
+    sample_logits = torch.tensor(
+        [120.0, 0.0, 0.0, 0.0, 0.0], requires_grad=True
+    )
+    sample = sample_actions(
+        sample_logits, generator=torch.Generator().manual_seed(3)
+    )
+    assert torch.isfinite(sample.entropies).all()
+    sample.entropies.sum().backward()
+    assert sample_logits.grad is not None
+    assert torch.isfinite(sample_logits.grad).all()
+
+
 def test_deterministic_actions_are_reproducible_argmax_with_ties():
     logits = torch.tensor(
         [
@@ -108,21 +134,6 @@ def test_action_names_convert_indices_to_drone_action_names():
     assert names == ["up", "down", "left", "right", "stay"]
     with pytest.raises(ValueError):
         action_names(torch.tensor([5]))
-
-
-def make_policy(seed=0, **config_overrides):
-    torch.manual_seed(seed)
-    config = load_config(
-        overrides={
-            "size": 16,
-            "drones": 3,
-            "survivors": 3,
-            "sensor_radius": 3,
-            "step_limit": 5,
-            **config_overrides,
-        }
-    )
-    return LearnedPolicy(env_config=config)
 
 
 def test_learned_policy_batch_apis_have_expected_shapes_and_are_differentiable():

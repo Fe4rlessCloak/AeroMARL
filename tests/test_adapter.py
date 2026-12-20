@@ -10,6 +10,7 @@ from aeromarl.adapter import (
     TrainingEnvAdapter,
 )
 from aeromarl.encoding import MAX_MAP_SIZE, MAX_SENSOR_WINDOW, ObservationEncoder
+from support import make_test_config
 
 
 def assert_observations_match(left, right):
@@ -21,15 +22,7 @@ def assert_observations_match(left, right):
 
 
 def test_adapter_reset_and_step_match_direct_environment_outcomes():
-    config = load_config(
-        overrides={
-            "size": 16,
-            "drones": 3,
-            "survivors": 3,
-            "sensor_radius": 3,
-            "step_limit": 5,
-        }
-    )
+    config = make_test_config()
     seeds = [4, 7]
     adapter = TrainingEnvAdapter(config, num_envs=2)
     direct = [AeroMARLEnv(config) for _ in seeds]
@@ -327,3 +320,119 @@ def test_adapter_step_rejects_wrong_number_of_action_sets(bad_actions):
     with pytest.raises(ValueError):
         adapter.step(bad_actions)
     assert adapter.envs[0].steps == 0
+
+
+def test_adapter_handles_independent_episode_endings_and_atomic_steps():
+    config = load_config(
+        overrides={
+            "size": 5,
+            "wall_density": 0.0,
+            "drones": 2,
+            "survivors": 1,
+            "sensor_radius": 1,
+            "step_limit": 5,
+        }
+    )
+    adapter = TrainingEnvAdapter(config, num_envs=2)
+    adapter.reset([1, 0])
+
+    first = adapter.step([["up", "up"], ["up", "up"]])
+    assert [bool(flag) for flag in first.done] == [False, True]
+    assert [bool(flag) for flag in first.terminated] == [False, True]
+    assert [env.steps for env in adapter.envs] == [1, 1]
+
+    # Stepping an environment that already ended fails before any earlier
+    # environment is advanced.
+    with pytest.raises(RuntimeError, match="done"):
+        adapter.step([["stay", "stay"], ["stay", "stay"]])
+    assert [env.steps for env in adapter.envs] == [1, 1]
+
+    # A finished environment can be skipped while the others keep stepping.
+    continued = adapter.step([["stay", "stay"], None])
+    assert [env.steps for env in adapter.envs] == [2, 1]
+    assert bool(continued.done[0]) is False
+    assert bool(continued.done[1]) is True
+    assert torch.equal(continued.rewards[1], torch.tensor(0.0))
+
+    # Resetting only the finished environment leaves the active one intact.
+    reset_batch = adapter.reset([None, 2])
+    assert [env.steps for env in adapter.envs] == [2, 0]
+    assert [env.seed for env in adapter.envs] == [1, 2]
+    assert bool(reset_batch.done[0]) is False
+    assert bool(reset_batch.done[1]) is False
+    assert torch.equal(reset_batch.actor.memory[0], continued.actor.memory[0])
+
+    # reset_env updates one environment's seeded episode in the batched view.
+    reset_one = adapter.reset_env(1, 3)
+    assert adapter.envs[1].seed == 3
+    assert adapter.envs[1].steps == 0
+    assert adapter.envs[0].steps == 2
+    assert bool(reset_one.done[0]) is False
+
+    # An error while stepping a later environment rolls back earlier ones.
+    real_step = adapter.envs[1].step
+
+    def failing_step(actions):
+        raise RuntimeError("simulated environment failure")
+
+    adapter.envs[0].reset(seed=1)
+    adapter.envs[1].reset(seed=0)
+    adapter.envs[1].step = failing_step
+    with pytest.raises(RuntimeError, match="simulated"):
+        adapter.step([["stay", "stay"], ["stay", "stay"]])
+    assert adapter.envs[0].steps == 0
+    assert adapter.envs[1].steps == 0
+    adapter.envs[1].step = real_step
+
+
+def test_adapter_rejects_skipping_active_environment_without_advancing():
+    config = load_config(
+        overrides={
+            "size": 4,
+            "wall_density": 0.0,
+            "drones": 2,
+            "survivors": 1,
+            "sensor_radius": 0,
+            "step_limit": 5,
+        }
+    )
+    adapter = TrainingEnvAdapter(config, num_envs=2)
+    adapter.reset([0, 1])
+
+    with pytest.raises(ValueError, match="active"):
+        adapter.step([["stay", "stay"], None])
+    assert [env.steps for env in adapter.envs] == [0, 0]
+
+
+def test_batch_types_stack_and_concat_fields_addressably():
+    actor_batches = [
+        ActorBatch(
+            memory=torch.zeros(1, 2, 3, 4, 4),
+            sensor=torch.zeros(1, 2, 4, 7, 7),
+            position=torch.zeros(1, 2, 2),
+            step_progress=torch.zeros(1, 2),
+        )
+        for _ in range(2)
+    ]
+    critic_batches = [
+        CriticBatch(
+            grid=torch.zeros(1, 6, 4, 4),
+            step_progress=torch.zeros(1),
+        )
+        for _ in range(2)
+    ]
+
+    stacked_actor = ActorBatch.stack(actor_batches)
+    concat_actor = ActorBatch.concat(actor_batches)
+    stacked_critic = CriticBatch.stack(critic_batches)
+    concat_critic = CriticBatch.concat(critic_batches)
+
+    assert stacked_actor.memory.shape == (2, 1, 2, 3, 4, 4)
+    assert stacked_actor.sensor.shape == (2, 1, 2, 4, 7, 7)
+    assert stacked_actor.position.shape == (2, 1, 2, 2)
+    assert stacked_actor.step_progress.shape == (2, 1, 2)
+    assert concat_actor.memory.shape == (2, 2, 3, 4, 4)
+    assert stacked_critic.grid.shape == (2, 1, 6, 4, 4)
+    assert stacked_critic.step_progress.shape == (2, 1)
+    assert concat_critic.grid.shape == (2, 6, 4, 4)
+    assert concat_critic.step_progress.shape == (2,)

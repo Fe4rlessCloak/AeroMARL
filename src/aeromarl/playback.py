@@ -12,16 +12,24 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
-from aeromarl.checkpoint import CheckpointMetadata, load_checkpoint
-from aeromarl.config import Config
+from aeromarl.checkpoint import (
+    CheckpointInput,
+    resolve_checkpoint,
+)
+from aeromarl.config import Config, config_to_dict
 from aeromarl.env import AeroMARLEnv
-from aeromarl.metrics import EpisodeMetrics, compute_episode_metrics
-from aeromarl.policy import LearnedPolicy
+from aeromarl.metrics import (
+    METRIC_NAMES,
+    EpisodeMetrics,
+    compute_episode_metrics,
+)
 from aeromarl.presets import preset_config
 from aeromarl.render import DEFAULT_FPS, DEFAULT_RESULTS_DIR, render_gif
 from aeromarl.runner import EpisodeResult, run_episode
+from aeromarl.serialization import metadata_payload
+from aeromarl.validation import validate_non_negative_int
 
 LEARNED_PLAYBACK_FORMAT = "aeromarl-learned-playback"
 LEARNED_PLAYBACK_FORMAT_VERSION = 1
@@ -44,9 +52,7 @@ class LearnedPlaybackResult:
 
 
 def _validate_seed(seed: Any) -> int:
-    if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
-        raise ValueError("scenario seed must be a non-negative integer")
-    return int(seed)
+    return validate_non_negative_int(seed, "scenario seed")
 
 
 def learned_playback_output_path(
@@ -65,53 +71,20 @@ def learned_playback_output_path(
     )
 
 
-def _jsonable(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        return {str(key): _jsonable(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_jsonable(item) for item in value]
-    if isinstance(value, (str, int, float, bool)) or value is None:
-        return value
-    return str(value)
-
-
-def _metadata_payload(
-    metadata: CheckpointMetadata | Mapping[str, Any] | None,
-) -> Any:
-    if metadata is None:
-        return None
-    if isinstance(metadata, CheckpointMetadata):
-        return metadata.to_dict()
-    if isinstance(metadata, Mapping):
-        return _jsonable(metadata)
-    return None
-
-
 def _metrics_payload(
     result: LearnedPlaybackResult,
 ) -> dict[str, Any]:
-    config = result.config
+    settings = config_to_dict(result.config)
+    # The scenario seed is reported separately at the top level.
+    settings.pop("seed", None)
     return {
         "format": LEARNED_PLAYBACK_FORMAT,
         "format_version": LEARNED_PLAYBACK_FORMAT_VERSION,
         "preset": result.preset,
         "seed": result.seed,
         "device": result.device,
-        "checkpoint_metadata": _metadata_payload(result.checkpoint_metadata),
-        "settings": {
-            "size": config.size,
-            "wall_density": config.wall_density,
-            "drones": config.drones,
-            "survivors": config.survivors,
-            "sensor_radius": config.sensor_radius,
-            "step_limit": config.step_limit,
-            "rewards": {
-                "survivor": config.rewards.survivor,
-                "new_coverage": config.rewards.new_coverage,
-                "step": config.rewards.step,
-                "collision": config.rewards.collision,
-            },
-        },
+        "checkpoint_metadata": metadata_payload(result.checkpoint_metadata),
+        "settings": settings,
         "outcome": {
             "steps": result.episode.steps,
             "done": result.episode.done,
@@ -121,11 +94,7 @@ def _metrics_payload(
             "total_rewards": list(result.episode.total_rewards),
         },
         "metrics": {
-            "survivor_detection_rate": result.metrics.survivor_detection_rate,
-            "exploration_coverage": result.metrics.exploration_coverage,
-            "mission_efficiency": result.metrics.mission_efficiency,
-            "redundant_exploration": result.metrics.redundant_exploration,
-            "collision_frequency": result.metrics.collision_frequency,
+            name: getattr(result.metrics, name) for name in METRIC_NAMES
         },
         "playback": {
             "frontier_paths": False,
@@ -134,7 +103,7 @@ def _metrics_payload(
 
 
 def run_learned_playback(
-    checkpoint: Path | str | LearnedPolicy,
+    checkpoint: CheckpointInput,
     *,
     preset: str,
     seed: int,
@@ -147,24 +116,13 @@ def run_learned_playback(
 
     config = preset_config(preset)
     resolved_seed = _validate_seed(seed)
-    if isinstance(checkpoint, LearnedPolicy):
-        if checkpoint.env_config != config:
-            raise ValueError(
-                f"learned policy environment config does not match preset "
-                f"{preset!r}"
-            )
-        policy = checkpoint
-        metadata = policy.metadata
-    elif isinstance(checkpoint, (str, Path)):
-        policy = load_checkpoint(
-            checkpoint,
-            device=device,
-            expected_preset=preset,
-            expected_config=config,
-        )
-        metadata = policy.metadata
-    else:
-        raise TypeError("checkpoint must be a path or LearnedPolicy")
+    policy = resolve_checkpoint(
+        checkpoint,
+        preset=preset,
+        config=config,
+        device=device,
+    )
+    metadata = policy.metadata
 
     if output_path is None:
         path = learned_playback_output_path(

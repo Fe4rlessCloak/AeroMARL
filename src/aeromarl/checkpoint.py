@@ -50,7 +50,13 @@ class CheckpointError(ValueError):
 
 @dataclass(frozen=True)
 class CheckpointMetadata:
-    """Audit metadata stored alongside every saved learned policy."""
+    """Audit metadata stored alongside every saved learned policy.
+
+    ``config`` records the environment configuration; ``training_config``
+    records the full training configuration (PPO hyperparameters, rollout and
+    validation cadence, budget, preset, and seed) when produced by a training
+    run so a standalone checkpoint can reproduce its training settings.
+    """
 
     preset: str
     training_seed: int
@@ -60,6 +66,7 @@ class CheckpointMetadata:
     environment_steps: int
     wall_clock_seconds: float
     timestamp: str | None = None
+    training_config: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.preset, str) or not self.preset.strip():
@@ -74,6 +81,16 @@ class CheckpointMetadata:
             normalized_config = copy.deepcopy(dict(self.config))
         else:
             raise ValueError("config metadata must be a Config or mapping")
+        if self.training_config is None:
+            normalized_training_config: dict[str, Any] | None = None
+        elif isinstance(self.training_config, Mapping):
+            normalized_training_config = copy.deepcopy(
+                dict(self.training_config)
+            )
+        else:
+            raise ValueError(
+                "training_config metadata must be a mapping or None"
+            )
         if not isinstance(self.code_commit, str) or not self.code_commit:
             raise ValueError("code_commit must be a non-empty string")
         if isinstance(self.device, torch.device):
@@ -105,6 +122,9 @@ class CheckpointMetadata:
             raise ValueError("timestamp must be a non-empty string")
 
         object.__setattr__(self, "config", normalized_config)
+        object.__setattr__(
+            self, "training_config", normalized_training_config
+        )
         object.__setattr__(self, "device", normalized_device)
         object.__setattr__(
             self, "wall_clock_seconds", float(self.wall_clock_seconds)
@@ -117,7 +137,12 @@ class CheckpointMetadata:
         return {
             "preset": self.preset,
             "training_seed": self.training_seed,
-            "config": dict(self.config),
+            "config": copy.deepcopy(dict(self.config)),
+            "training_config": (
+                copy.deepcopy(dict(self.training_config))
+                if self.training_config is not None
+                else None
+            ),
             "code_commit": self.code_commit,
             "device": self.device,
             "environment_steps": self.environment_steps,
@@ -132,7 +157,7 @@ class CheckpointMetadata:
         if not isinstance(data, Mapping):
             raise ValueError("checkpoint metadata must be a mapping")
         expected_keys = {field.name for field in fields(cls)}
-        missing = expected_keys - set(data)
+        missing = expected_keys - set(data) - {"training_config"}
         if missing:
             raise ValueError(
                 "checkpoint metadata is missing key(s): "
@@ -144,7 +169,9 @@ class CheckpointMetadata:
                 "checkpoint metadata has unknown key(s): "
                 + ", ".join(sorted(unknown))
             )
-        return cls(**{key: data[key] for key in expected_keys})
+        return cls(
+            **{key: data[key] for key in expected_keys if key in data}
+        )
 
 
 def current_code_commit(cwd: Path | str | None = None) -> str:
@@ -260,6 +287,52 @@ def _validate_expected_config(
             )
 
 
+CheckpointInput = Path | str | LearnedPolicy
+
+
+def validate_policy_config(
+    policy: Any, config: Config, *, preset: str
+) -> None:
+    """Ensure an in-memory learned policy matches the requested preset."""
+
+    if isinstance(policy, LearnedPolicy) and policy.env_config != config:
+        raise ValueError(
+            f"learned policy environment config does not match preset "
+            f"{preset!r}"
+        )
+
+
+def resolve_checkpoint(
+    checkpoint: CheckpointInput,
+    *,
+    preset: str,
+    config: Config,
+    device: str | torch.device = "cpu",
+    label: str | None = None,
+) -> LearnedPolicy:
+    """Resolve a checkpoint path or LearnedPolicy with preset compatibility.
+
+    Paths are loaded with ``expected_preset`` and ``expected_config`` checks;
+    existing policies are validated in memory so evaluation and playback share
+    identical compatibility behavior.
+    """
+
+    if isinstance(checkpoint, LearnedPolicy):
+        validate_policy_config(checkpoint, config, preset=preset)
+        return checkpoint
+    if isinstance(checkpoint, (str, Path)):
+        return load_checkpoint(
+            checkpoint,
+            device=device,
+            expected_preset=preset,
+            expected_config=config,
+        )
+    subject = (
+        f"checkpoint {label!r}" if label is not None else "checkpoint"
+    )
+    raise TypeError(f"{subject} must be a path or LearnedPolicy")
+
+
 def _load_payload(path: Path) -> Mapping[str, Any]:
     try:
         payload = torch.load(path, map_location="cpu", weights_only=True)
@@ -293,6 +366,19 @@ def _load_payload(path: Path) -> Mapping[str, Any]:
             f"expected {CHECKPOINT_VERSION}"
         )
     return payload
+
+
+def _validate_finite_weights(
+    module: torch.nn.Module, label: str, checkpoint_path: Path
+) -> None:
+    for name, tensor in module.state_dict().items():
+        if tensor.is_floating_point() and not bool(torch.isfinite(tensor).all()):
+            raise CheckpointError(
+                f"checkpoint {checkpoint_path} contains non-finite {label} "
+                f"weights in {name!r}; the checkpoint is corrupt or was saved "
+                "from a diverged training run, so retrain or restore a valid "
+                "checkpoint"
+            )
 
 
 def load_checkpoint(
@@ -387,6 +473,8 @@ def load_checkpoint(
         raise CheckpointError(
             f"incompatible critic weights for checkpoint architecture: {error}"
         ) from error
+    _validate_finite_weights(actor, "actor", checkpoint_path)
+    _validate_finite_weights(critic, "critic", checkpoint_path)
 
     return LearnedPolicy(
         actor=actor,
