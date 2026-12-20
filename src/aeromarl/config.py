@@ -1,0 +1,182 @@
+"""Configuration loading and command-line overrides."""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+import yaml
+
+DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "configs" / "default.yaml"
+
+_REWARD_FIELDS = ("survivor", "new_coverage", "step", "collision")
+_CONFIG_FIELDS = (
+    "size",
+    "wall_density",
+    "drones",
+    "survivors",
+    "sensor_radius",
+    "step_limit",
+    "seed",
+    "rewards",
+)
+
+
+@dataclass(frozen=True)
+class RewardWeights:
+    """Team reward weights for the four episode events."""
+
+    survivor: float = 10.0
+    new_coverage: float = 0.1
+    step: float = -0.01
+    collision: float = -0.5
+
+
+@dataclass(frozen=True)
+class Config:
+    """All tunable settings for an AeroMARL episode."""
+
+    size: int = 16
+    wall_density: float = 0.15
+    drones: int = 3
+    survivors: int = 3
+    sensor_radius: int = 3
+    step_limit: int = 200
+    seed: int | None = None
+    rewards: RewardWeights = field(default_factory=RewardWeights)
+
+    def __post_init__(self) -> None:
+        if self.size < 1:
+            raise ValueError("size must be at least 1")
+        if not 0.0 <= self.wall_density < 1.0:
+            raise ValueError("wall_density must be in [0, 1)")
+        if self.drones < 1:
+            raise ValueError("drones must be at least 1")
+        if self.survivors < 0:
+            raise ValueError("survivors must be non-negative")
+        if self.sensor_radius < 0:
+            raise ValueError("sensor_radius must be non-negative")
+        if self.step_limit < 1:
+            raise ValueError("step_limit must be at least 1")
+
+
+def _read_yaml(path: Path) -> dict[str, Any]:
+    with path.open("r", encoding="utf-8") as handle:
+        data = yaml.safe_load(handle)
+    if data is None:
+        return {}
+    if not isinstance(data, Mapping):
+        raise ValueError(f"config file {path} must contain a mapping")
+    return dict(data)
+
+
+def _merge_rewards(base: Mapping[str, Any], override: Mapping[str, Any]) -> dict[str, Any]:
+    merged = dict(base)
+    unknown = set(override) - set(_REWARD_FIELDS)
+    if unknown:
+        raise ValueError(f"unknown reward setting(s): {', '.join(sorted(unknown))}")
+    merged.update(override)
+    return merged
+
+
+def _build_config(data: Mapping[str, Any]) -> Config:
+    unknown = set(data) - set(_CONFIG_FIELDS)
+    if unknown:
+        raise ValueError(f"unknown configuration setting(s): {', '.join(sorted(unknown))}")
+    values = {key: value for key, value in data.items() if key != "rewards"}
+    raw_rewards = data.get("rewards") or {}
+    if not isinstance(raw_rewards, Mapping):
+        raise ValueError("rewards must be a mapping")
+    unknown_rewards = set(raw_rewards) - set(_REWARD_FIELDS)
+    if unknown_rewards:
+        raise ValueError(
+            f"unknown reward setting(s): {', '.join(sorted(unknown_rewards))}"
+        )
+    return Config(**values, rewards=replace(RewardWeights(), **raw_rewards))
+
+
+def load_config(
+    path: Path | str | None = None,
+    overrides: Mapping[str, Any] | None = None,
+) -> Config:
+    """Load settings from YAML, then apply non-None overrides on top."""
+
+    config_path = Path(path) if path is not None else DEFAULT_CONFIG_PATH
+    data = _read_yaml(config_path)
+    if "rewards" in data:
+        raw_rewards = data["rewards"] or {}
+        if not isinstance(raw_rewards, Mapping):
+            raise ValueError("rewards must be a mapping")
+        data["rewards"] = dict(raw_rewards)
+
+    if overrides:
+        for key, value in overrides.items():
+            if value is None:
+                continue
+            if key == "rewards":
+                if not isinstance(value, Mapping):
+                    raise ValueError("rewards must be a mapping")
+                data["rewards"] = _merge_rewards(data.get("rewards") or {}, value)
+            elif key not in _CONFIG_FIELDS:
+                raise ValueError(f"unknown configuration setting(s): {key}")
+            else:
+                data[key] = value
+
+    return _build_config(data)
+
+
+def add_config_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
+    """Register configuration flags on an argument parser. Unset flags default to None."""
+
+    parser.add_argument("--config", type=Path, default=None, help="YAML config file")
+    parser.add_argument("--size", type=int, default=None, help="map side length")
+    parser.add_argument("--wall-density", dest="wall_density", type=float, default=None)
+    parser.add_argument("--drones", type=int, default=None)
+    parser.add_argument("--survivors", type=int, default=None)
+    parser.add_argument("--sensor-radius", dest="sensor_radius", type=int, default=None)
+    parser.add_argument("--steps", "--step-limit", dest="step_limit", type=int, default=None)
+    parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument("--survivor-reward", dest="survivor_reward", type=float, default=None)
+    parser.add_argument("--coverage-reward", dest="coverage_reward", type=float, default=None)
+    parser.add_argument("--step-cost", dest="step_cost", type=float, default=None)
+    parser.add_argument(
+        "--collision-penalty", dest="collision_penalty", type=float, default=None
+    )
+    return parser
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build a standalone parser carrying only the configuration flags."""
+
+    return add_config_arguments(argparse.ArgumentParser())
+
+
+def config_from_args(args: argparse.Namespace) -> Config:
+    """Build a Config from parsed CLI arguments."""
+
+    overrides: dict[str, Any] = {
+        name: getattr(args, name, None)
+        for name in (
+            "size",
+            "wall_density",
+            "drones",
+            "survivors",
+            "sensor_radius",
+            "step_limit",
+            "seed",
+        )
+    }
+    reward_overrides = {
+        "survivor": getattr(args, "survivor_reward", None),
+        "new_coverage": getattr(args, "coverage_reward", None),
+        "step": getattr(args, "step_cost", None),
+        "collision": getattr(args, "collision_penalty", None),
+    }
+    reward_overrides = {
+        key: value for key, value in reward_overrides.items() if value is not None
+    }
+    if reward_overrides:
+        overrides["rewards"] = reward_overrides
+    return load_config(getattr(args, "config", None), overrides=overrides)

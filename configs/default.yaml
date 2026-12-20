@@ -1,0 +1,13 @@
+# AeroMARL default episode settings.
+size: 16
+wall_density: 0.15
+drones: 3
+survivors: 3
+sensor_radius: 3
+step_limit: 200
+seed: null
+rewards:
+  survivor: 10.0
+  new_coverage: 0.1
+  step: -0.01
+  collision: -0.5
