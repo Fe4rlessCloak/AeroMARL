@@ -1,0 +1,90 @@
+import numpy as np
+
+from aeromarl import AeroMARLEnv, EpisodeResult, Scenario, load_config, run_episode
+
+
+class ScenarioEnv(AeroMARLEnv):
+    """Environment that resets onto a fixed scenario for runner tests."""
+
+    def __init__(self, config, scenario):
+        super().__init__(config)
+        self._scenario = scenario
+
+    def reset(self, seed=None, scenario=None):
+        return super().reset(
+            seed=seed, scenario=scenario if scenario is not None else self._scenario
+        )
+
+
+def open_map(size):
+    return np.zeros((size, size), dtype=bool)
+
+
+def test_run_episode_records_transitions_rewards_and_summary():
+    scenario = Scenario(
+        map=open_map(5),
+        drone_starts=[(0, 0), (4, 4)],
+        survivor_cells=[(2, 2)],
+    )
+    env = ScenarioEnv(
+        load_config(overrides={"sensor_radius": 1, "step_limit": 3}), scenario
+    )
+
+    result = run_episode(env, lambda observations: ["stay"] * len(observations), seed=7)
+
+    assert isinstance(result, EpisodeResult)
+    assert result.seed == 7
+    assert len(result.initial_observations) == 2
+    assert result.initial_info["steps"] == 0
+    assert result.initial_info["rewards"] == [0.0, 0.0]
+    assert len(result.transitions) == 3
+    assert result.steps == 3
+    assert result.done is True
+    assert result.summary["done"] is True
+    assert result.summary["steps"] == 3
+    assert result.summary["found_count"] == 0
+    assert result.summary["total_survivors"] == 1
+
+    expected_total = 0.0
+    previous_positions = [(0, 0), (4, 4)]
+    for step_index, transition in enumerate(result.transitions):
+        assert transition.actions == ["stay", "stay"]
+        assert [obs["position"] for obs in transition.observations] == previous_positions
+        assert [obs["position"] for obs in transition.next_observations] == previous_positions
+        assert len(transition.rewards) == 2
+        assert transition.rewards[0] == transition.rewards[1]
+        expected_total += transition.rewards[0]
+        assert transition.info["steps"] == step_index + 1
+        assert transition.info["walls"].shape == (5, 5)
+        assert transition.info["covered"].shape == (5, 5)
+        assert transition.done is (step_index == 2)
+
+    assert result.total_rewards == [expected_total, expected_total]
+    assert result.rewards == [expected_total, expected_total]
+    assert result.summary["total_rewards"] == [expected_total, expected_total]
+    assert result.final_info["steps"] == 3
+    assert result.final_info["collisions"] == 0
+
+
+def test_run_episode_stops_as_soon_as_the_done_flag_is_set():
+    scenario = Scenario(
+        map=open_map(4),
+        drone_starts=[(0, 0)],
+        survivor_cells=[(0, 1)],
+    )
+    env = ScenarioEnv(load_config(overrides={"sensor_radius": 0, "step_limit": 10}), scenario)
+    seen_positions = []
+
+    def policy(observations):
+        seen_positions.append(observations[0]["position"])
+        return ["right"]
+
+    result = run_episode(env, policy, seed=3)
+
+    assert seen_positions == [(0, 0)]
+    assert len(result.transitions) == 1
+    assert result.transitions[0].done is True
+    assert result.summary["found_count"] == 1
+    assert result.summary["steps"] == 1
+    assert result.steps == 1
+    assert result.done is True

@@ -1,0 +1,132 @@
+"""Episode runner and recorded episode results.
+
+A policy is a callable that maps the current list of per-drone observations
+to one action per drone. :func:`run_episode` resets the environment, drives
+the policy until the environment reports the episode is done, and returns a
+recorded :class:`EpisodeResult` containing the transitions, per-drone team
+rewards, and summary statistics needed by metrics and playback.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Callable, Sequence
+
+import numpy as np
+
+
+def _values_equal(left: Any, right: Any) -> bool:
+    """Compare nested observation/info values, including NumPy arrays."""
+
+    if isinstance(left, np.ndarray) or isinstance(right, np.ndarray):
+        return np.array_equal(left, right)
+    if isinstance(left, dict) and isinstance(right, dict):
+        if left.keys() != right.keys():
+            return False
+        return all(_values_equal(left[key], right[key]) for key in left)
+    if isinstance(left, (list, tuple)) and isinstance(right, (list, tuple)):
+        if len(left) != len(right):
+            return False
+        return all(_values_equal(a, b) for a, b in zip(left, right))
+    return bool(left == right)
+
+
+Policy = Callable[[Sequence[dict[str, Any]]], Sequence[str]]
+
+
+@dataclass(frozen=True)
+class Transition:
+    """One recorded step of an episode."""
+
+    observations: list[dict[str, Any]]
+    actions: list[str]
+    rewards: list[float]
+    next_observations: list[dict[str, Any]]
+    done: bool
+    info: dict[str, Any]
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Transition):
+            return NotImplemented
+        return _values_equal(self.__dict__, other.__dict__)
+
+
+@dataclass(frozen=True)
+class EpisodeResult:
+    """Recorded result of a complete episode."""
+
+    seed: int
+    initial_observations: list[dict[str, Any]]
+    initial_info: dict[str, Any]
+    transitions: list[Transition]
+    final_info: dict[str, Any]
+    total_rewards: list[float]
+    summary: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def rewards(self) -> list[float]:
+        """Per-drone team reward summed over the episode."""
+
+        return self.total_rewards
+
+    @property
+    def steps(self) -> int:
+        return int(self.summary["steps"])
+
+    @property
+    def done(self) -> bool:
+        return bool(self.summary["done"])
+
+    @property
+    def actions(self) -> list[list[str]]:
+        return [transition.actions for transition in self.transitions]
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, EpisodeResult):
+            return NotImplemented
+        return _values_equal(self.__dict__, other.__dict__)
+
+
+def run_episode(
+    environment: Any, policy: Policy, seed: int
+) -> EpisodeResult:
+    """Reset ``environment`` with ``seed`` and run until the episode is done."""
+
+    observations, info = environment.reset(seed=seed)
+    initial_observations = list(observations)
+    initial_info = info
+    transitions: list[Transition] = []
+    total_rewards = [0.0] * len(initial_observations)
+    done = bool(info.get("done", False))
+
+    while not done:
+        actions = [str(action) for action in policy(observations)]
+        next_observations, rewards, done, info = environment.step(actions)
+        transitions.append(
+            Transition(
+                observations=list(observations),
+                actions=actions,
+                rewards=list(rewards),
+                next_observations=list(next_observations),
+                done=bool(done),
+                info=info,
+            )
+        )
+        total_rewards = [
+            total + float(reward)
+            for total, reward in zip(total_rewards, rewards)
+        ]
+        observations = next_observations
+
+    final_info = info
+    summary = dict(final_info)
+    summary["total_rewards"] = list(total_rewards)
+    return EpisodeResult(
+        seed=seed,
+        initial_observations=initial_observations,
+        initial_info=initial_info,
+        transitions=transitions,
+        final_info=final_info,
+        total_rewards=total_rewards,
+        summary=summary,
+    )
