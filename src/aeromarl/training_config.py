@@ -39,7 +39,7 @@ class TrainingConfig:
 
     preset: str = "default"
     seed: int = 0
-    total_environment_steps: int = 100_000
+    total_environment_steps: int = 300_000
     num_envs: int = 8
     rollout_steps: int = 64
     learning_rate: float = _PPO_DEFAULTS.learning_rate
@@ -51,7 +51,7 @@ class TrainingConfig:
     entropy_coef: float = _PPO_DEFAULTS.entropy_coef
     value_coef: float = _PPO_DEFAULTS.value_coef
     max_grad_norm: float = _PPO_DEFAULTS.max_grad_norm
-    validation_interval_steps: int = 10_000
+    validation_interval_steps: int = 20_000
     validation_scenario_count: int = 30
     validate_at_start: bool = True
 
