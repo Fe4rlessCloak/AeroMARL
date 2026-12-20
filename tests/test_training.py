@@ -1,0 +1,576 @@
+import csv
+import json
+import math
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import torch
+
+from aeromarl import (
+    LearnedPolicy,
+    config_to_dict,
+    load_checkpoint,
+    load_config,
+)
+from aeromarl.adapter import TrainingEnvAdapter
+from aeromarl.networks import NetworkConfig
+from aeromarl.training import (
+    TrainingConfig,
+    load_training_config,
+    run_training,
+    validation_rank_key,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+TRAIN_SCRIPT = REPO_ROOT / "scripts" / "train.py"
+
+
+def tiny_env_config():
+    return load_config(
+        overrides={
+            "size": 5,
+            "wall_density": 0.0,
+            "drones": 2,
+            "survivors": 1,
+            "sensor_radius": 1,
+            "step_limit": 3,
+        }
+    )
+
+
+def tiny_network_config():
+    return NetworkConfig(
+        actor_conv_channels=(4, 4),
+        sensor_conv_channels=(4, 4),
+        critic_conv_channels=(4, 4),
+        actor_hidden_dim=8,
+        critic_hidden_dim=8,
+    )
+
+
+def tiny_training_config(**overrides):
+    values = {
+        "preset": "default",
+        "seed": 0,
+        "total_environment_steps": 4,
+        "num_envs": 2,
+        "rollout_steps": 2,
+        "epochs": 1,
+        "minibatches": 1,
+        "learning_rate": 1e-3,
+        "validation_interval_steps": 2,
+        "validation_scenario_count": 1,
+    }
+    values.update(overrides)
+    return TrainingConfig(**values)
+
+
+def run_tiny_training(tmp_path, *, name="run", **overrides):
+    return run_training(
+        tiny_training_config(**overrides),
+        env_config=tiny_env_config(),
+        device="cpu",
+        results_dir=tmp_path / name,
+        code_commit="test-commit",
+        network_config=tiny_network_config(),
+    )
+
+
+def metric_values(record):
+    summary = record.summary
+    return (
+        summary.survivor_detection_rate.mean,
+        summary.exploration_coverage.mean,
+        summary.mission_efficiency.mean,
+        summary.redundant_exploration.mean,
+        summary.collision_frequency.mean,
+    )
+
+
+def test_training_config_exposes_budget_rollout_hyperparameters_and_cadence():
+    config = TrainingConfig()
+
+    assert config.preset == "default"
+    assert config.seed == 0
+    assert config.total_environment_steps > 0
+    assert config.num_envs == 8
+    assert config.rollout_steps == 64
+    assert config.learning_rate == pytest.approx(3e-4)
+    assert config.discount == pytest.approx(0.99)
+    assert config.gae_lambda == pytest.approx(0.95)
+    assert config.clip_range == pytest.approx(0.2)
+    assert config.epochs == 4
+    assert config.minibatches == 4
+    assert config.entropy_coef == pytest.approx(0.01)
+    assert config.value_coef == pytest.approx(0.5)
+    assert config.max_grad_norm == pytest.approx(0.5)
+    assert config.validation_interval_steps > 0
+    assert config.validation_scenario_count == 30
+    assert config.validate_at_start is True
+
+    restored = TrainingConfig.from_dict(config.to_dict())
+    assert restored == config
+    ppo = config.ppo_config
+    assert ppo.learning_rate == config.learning_rate
+    assert ppo.discount == config.discount
+    assert ppo.gae_lambda == config.gae_lambda
+
+
+def test_training_config_loads_yaml_and_applies_overrides(tmp_path: Path):
+    yaml_path = tmp_path / "train.yaml"
+    yaml_path.write_text(
+        "preset: hard_medium\nseed: 7\ntotal_environment_steps: 128\n"
+        "num_envs: 2\nrollout_steps: 4\nvalidation_scenario_count: 2\n"
+    )
+
+    config = load_training_config(
+        yaml_path,
+        overrides={"seed": 9, "learning_rate": 1e-3, "epochs": None},
+    )
+
+    assert config.preset == "hard_medium"
+    assert config.seed == 9
+    assert config.total_environment_steps == 128
+    assert config.num_envs == 2
+    assert config.rollout_steps == 4
+    assert config.validation_scenario_count == 2
+    assert config.learning_rate == pytest.approx(1e-3)
+    assert config.epochs == 4
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"preset": "unknown"},
+        {"seed": -1},
+        {"seed": True},
+        {"total_environment_steps": 0},
+        {"num_envs": 0},
+        {"rollout_steps": 0},
+        {"learning_rate": 0.0},
+        {"discount": 1.5},
+        {"gae_lambda": -0.1},
+        {"clip_range": -0.1},
+        {"epochs": 0},
+        {"minibatches": 0},
+        {"entropy_coef": -0.1},
+        {"value_coef": -0.1},
+        {"max_grad_norm": 0.0},
+        {"validation_interval_steps": 0},
+        {"validation_scenario_count": 0},
+        {"validation_scenario_count": 31},
+        {"validate_at_start": "yes"},
+    ],
+)
+def test_training_config_rejects_invalid_values(overrides):
+    with pytest.raises((ValueError, TypeError)):
+        TrainingConfig(**overrides)
+
+
+def test_training_config_rejects_unknown_yaml_keys(tmp_path: Path):
+    yaml_path = tmp_path / "bad.yaml"
+    yaml_path.write_text("not_a_setting: 1\n")
+    with pytest.raises(ValueError, match="unknown"):
+        load_training_config(yaml_path)
+
+
+def test_validation_rank_key_orders_detection_then_coverage_then_lower_efficiency():
+    # Higher detection wins even with lower coverage/efficiency.
+    better_detection = validation_rank_key(0.9, 0.1, 100.0, 10)
+    worse_detection = validation_rank_key(0.8, 0.9, 1.0, 5)
+    assert better_detection < worse_detection
+
+    # Equal detection: higher coverage wins.
+    better_coverage = validation_rank_key(0.9, 0.8, 100.0, 10)
+    worse_coverage = validation_rank_key(0.9, 0.7, 1.0, 5)
+    assert better_coverage < worse_coverage
+
+    # Equal detection and coverage: lower mission efficiency wins.
+    better_efficiency = validation_rank_key(0.9, 0.8, 20.0, 10)
+    worse_efficiency = validation_rank_key(0.9, 0.8, 30.0, 5)
+    assert better_efficiency < worse_efficiency
+
+    # Missing mission efficiency (NaN) is worse than any finite value.
+    no_efficiency = validation_rank_key(0.9, 0.8, math.nan, 10)
+    assert better_efficiency < no_efficiency
+    assert no_efficiency < validation_rank_key(0.9, 0.8, math.nan, 20)
+
+    # Exact metric tie: earliest environment steps wins deterministically.
+    earlier = validation_rank_key(0.9, 0.8, 20.0, 10)
+    later = validation_rank_key(0.9, 0.8, 20.0, 20)
+    assert earlier < later
+
+
+def test_run_training_smoke_writes_checkpoint_logs_csv_and_learning_curve(tmp_path):
+    result = run_tiny_training(tmp_path)
+    results_dir = tmp_path / "run"
+
+    assert result.environment_steps == 4
+    assert result.total_environment_steps == 4
+    assert result.seed == 0
+    assert result.device == "cpu"
+    assert result.code_commit == "test-commit"
+    assert result.wall_clock_seconds >= 0.0
+    assert math.isfinite(result.wall_clock_seconds)
+    assert len(result.updates) == 1
+    assert len(result.validations) == 2
+    assert [record.environment_steps for record in result.validations] == [0, 4]
+
+    update = result.updates[0]
+    assert update.update == 1
+    assert update.environment_steps == 4
+    assert update.wall_clock_seconds >= 0.0
+    for value in (
+        update.actor_loss,
+        update.value_loss,
+        update.entropy_bonus,
+        update.total_loss,
+        update.grad_norm,
+        update.mean_reward,
+        update.mean_return,
+        update.mean_value,
+    ):
+        assert math.isfinite(value)
+
+    for validation in result.validations:
+        assert validation.seeds == (5000,)
+        assert validation.episode_count == 1
+        assert validation.wall_clock_seconds >= 0.0
+        for value in metric_values(validation):
+            assert math.isfinite(value) or math.isnan(value)
+        assert math.isfinite(validation.summary.survivor_detection_rate.mean)
+        assert math.isfinite(validation.summary.exploration_coverage.mean)
+
+    expected_best = min(
+        result.validations,
+        key=lambda record: validation_rank_key(
+            record.summary.survivor_detection_rate.mean,
+            record.summary.exploration_coverage.mean,
+            record.summary.mission_efficiency.mean,
+            record.environment_steps,
+        ),
+    )
+    assert result.best_validation == expected_best
+
+    for path in (
+        result.checkpoint_path,
+        result.log_json_path,
+        result.updates_csv_path,
+        result.validation_csv_path,
+        result.learning_curve_path,
+    ):
+        assert path.is_file()
+        assert path.parent == results_dir
+        assert path.stat().st_size > 0
+
+    assert result.learning_curve_path.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+    loaded = load_checkpoint(
+        result.checkpoint_path,
+        device="cpu",
+        expected_preset="default",
+        expected_config=tiny_env_config(),
+    )
+    metadata = loaded.metadata
+    assert metadata.preset == "default"
+    assert metadata.training_seed == 0
+    assert metadata.config == config_to_dict(tiny_env_config())
+    assert metadata.code_commit == "test-commit"
+    assert metadata.device == "cpu"
+    assert metadata.environment_steps == result.environment_steps
+    assert metadata.wall_clock_seconds == pytest.approx(
+        result.wall_clock_seconds
+    )
+    assert isinstance(metadata.timestamp, str) and metadata.timestamp
+
+    payload = json.loads(
+        result.log_json_path.read_text(encoding="utf-8"),
+        parse_constant=lambda token: (_ for _ in ()).throw(
+            AssertionError(f"non-standard JSON constant {token}")
+        ),
+    )
+    assert payload["format"] == "aeromarl-training"
+    assert payload["preset"] == "default"
+    assert payload["seed"] == 0
+    assert payload["device"] == "cpu"
+    assert payload["code_commit"] == "test-commit"
+    assert payload["environment_steps"] == 4
+    assert payload["config"] == result.config.to_dict()
+    assert payload["environment_config"] == config_to_dict(tiny_env_config())
+    assert payload["validation_seeds"] == [5000]
+    assert len(payload["updates"]) == 1
+    assert len(payload["validations"]) == 2
+    assert payload["best_validation"]["environment_steps"] == (
+        result.best_validation.environment_steps
+    )
+    assert set(payload["updates"][0]) >= {
+        "update",
+        "environment_steps",
+        "wall_clock_seconds",
+        "actor_loss",
+        "value_loss",
+        "entropy_bonus",
+        "total_loss",
+        "grad_norm",
+        "mean_return",
+    }
+
+    with result.updates_csv_path.open(newline="", encoding="utf-8") as handle:
+        update_rows = list(csv.DictReader(handle))
+    assert len(update_rows) == 1
+    assert update_rows[0]["environment_steps"] == "4"
+    assert float(update_rows[0]["actor_loss"]) == pytest.approx(
+        update.actor_loss
+    )
+    assert "wall_clock_seconds" in update_rows[0]
+    assert "mean_return" in update_rows[0]
+
+    with result.validation_csv_path.open(
+        newline="", encoding="utf-8"
+    ) as handle:
+        validation_rows = list(csv.DictReader(handle))
+    assert len(validation_rows) == 2
+    assert [row["environment_steps"] for row in validation_rows] == ["0", "4"]
+    for row in validation_rows:
+        assert "survivor_detection_rate_mean" in row
+        assert "exploration_coverage_mean" in row
+        assert "mission_efficiency_mean" in row
+        assert "wall_clock_seconds" in row
+
+
+def test_run_training_is_reproducible_for_the_same_seed(tmp_path):
+    first = run_tiny_training(tmp_path, name="first", seed=5)
+    second = run_tiny_training(tmp_path, name="second", seed=5)
+
+    def update_signature(record):
+        return (
+            record.update,
+            record.environment_steps,
+            record.samples,
+            record.actor_loss,
+            record.value_loss,
+            record.entropy_bonus,
+            record.total_loss,
+            record.grad_norm,
+            record.mean_reward,
+            record.mean_return,
+            record.mean_value,
+        )
+
+    def validation_signature(record):
+        normalized_metrics = tuple(
+            None if math.isnan(value) else value
+            for value in metric_values(record)
+        )
+        return (
+            record.environment_steps,
+            record.seeds,
+            record.episode_count,
+            record.excluded_episode_count,
+            normalized_metrics,
+        )
+
+    assert [update_signature(r) for r in first.updates] == [
+        update_signature(r) for r in second.updates
+    ]
+    assert [validation_signature(r) for r in first.validations] == [
+        validation_signature(r) for r in second.validations
+    ]
+    assert validation_signature(first.best_validation) == (
+        validation_signature(second.best_validation)
+    )
+
+    loaded_first = load_checkpoint(first.checkpoint_path, device="cpu")
+    loaded_second = load_checkpoint(second.checkpoint_path, device="cpu")
+    for module in ("actor", "critic"):
+        first_state = getattr(loaded_first, module).state_dict()
+        second_state = getattr(loaded_second, module).state_dict()
+        assert first_state.keys() == second_state.keys()
+        for name in first_state:
+            assert torch.equal(first_state[name], second_state[name])
+
+    batch = TrainingEnvAdapter(tiny_env_config(), num_envs=2).reset([1, 2])
+    assert torch.equal(
+        loaded_first.deterministic_action_indices(batch.actor),
+        loaded_second.deterministic_action_indices(batch.actor),
+    )
+
+
+def test_validation_cadence_and_start_precheck_use_validation_split_only(tmp_path):
+    result = run_tiny_training(
+        tmp_path,
+        name="cadence",
+        total_environment_steps=8,
+        rollout_steps=2,
+        validation_interval_steps=4,
+        validation_scenario_count=2,
+        validate_at_start=True,
+    )
+
+    assert result.environment_steps == 8
+    assert len(result.updates) == 2
+    assert [record.environment_steps for record in result.validations] == [
+        0,
+        4,
+        8,
+    ]
+    for record in result.validations:
+        assert record.seeds == (5000, 5001)
+        assert set(record.seeds) <= set(range(5000, 5030))
+
+    no_precheck = run_tiny_training(
+        tmp_path,
+        name="no_precheck",
+        total_environment_steps=8,
+        rollout_steps=2,
+        validation_interval_steps=4,
+        validation_scenario_count=1,
+        validate_at_start=False,
+    )
+    assert [record.environment_steps for record in no_precheck.validations] == [
+        4,
+        8,
+    ]
+
+
+def test_run_training_fails_fast_for_unavailable_device_before_artifacts(
+    tmp_path, monkeypatch
+):
+    results_dir = tmp_path / "should_not_exist"
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+
+    with pytest.raises(ValueError, match="CUDA"):
+        run_training(
+            tiny_training_config(),
+            env_config=tiny_env_config(),
+            device="cuda",
+            results_dir=results_dir,
+            code_commit="test-commit",
+            network_config=tiny_network_config(),
+        )
+
+    assert not results_dir.exists()
+
+
+def test_run_training_rejects_invalid_device_and_unavailable_mps_early(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        torch.backends.mps, "is_available", lambda: False, raising=False
+    )
+    for device, match in (("not-a-device", "invalid device"), ("mps", "MPS")):
+        results_dir = tmp_path / f"bad_{device}"
+        with pytest.raises(ValueError, match=match):
+            run_training(
+                tiny_training_config(),
+                env_config=tiny_env_config(),
+                device=device,
+                results_dir=results_dir,
+                code_commit="test-commit",
+                network_config=tiny_network_config(),
+            )
+        assert not results_dir.exists()
+
+
+def test_run_training_defaults_results_under_git_ignored_results_area(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    result = run_training(
+        tiny_training_config(seed=2),
+        env_config=tiny_env_config(),
+        device="cpu",
+        code_commit="test-commit",
+        network_config=tiny_network_config(),
+    )
+
+    assert result.checkpoint_path.parent == Path("results") / "train_default_seed_2"
+    assert (tmp_path / result.checkpoint_path).is_file()
+
+
+def run_train_cli(*args, cwd=REPO_ROOT, extra_env=None):
+    env = os.environ.copy()
+    env["MPLBACKEND"] = "Agg"
+    if extra_env:
+        env.update(extra_env)
+    return subprocess.run(
+        [sys.executable, str(TRAIN_SCRIPT), *args],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+
+def test_training_cli_smoke_runs_from_config_and_writes_artifacts(tmp_path):
+    env_yaml = tmp_path / "env.yaml"
+    env_yaml.write_text(
+        "size: 5\nwall_density: 0.0\ndrones: 2\nsurvivors: 1\n"
+        "sensor_radius: 1\nstep_limit: 2\n"
+    )
+    config_yaml = tmp_path / "train.yaml"
+    config_yaml.write_text(
+        "preset: default\nseed: 1\ntotal_environment_steps: 4\n"
+        "num_envs: 2\nrollout_steps: 2\nlearning_rate: 0.001\n"
+        "discount: 0.99\ngae_lambda: 0.95\nclip_range: 0.2\n"
+        "epochs: 1\nminibatches: 1\nentropy_coef: 0.01\n"
+        "value_coef: 0.5\nmax_grad_norm: 0.5\n"
+        "validation_interval_steps: 4\nvalidation_scenario_count: 1\n"
+        "validate_at_start: true\n"
+    )
+    results_dir = tmp_path / "cli_results"
+
+    completed = run_train_cli(
+        "--config",
+        str(config_yaml),
+        "--env-config",
+        str(env_yaml),
+        "--seed",
+        "3",
+        "--device",
+        "cpu",
+        "--results-dir",
+        str(results_dir),
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert "checkpoint" in completed.stdout.lower()
+    checkpoint_path = results_dir / "checkpoint.pt"
+    assert checkpoint_path.is_file()
+    assert (results_dir / "training_log.json").is_file()
+    assert (results_dir / "updates.csv").is_file()
+    assert (results_dir / "validation_metrics.csv").is_file()
+    assert (results_dir / "learning_curves.png").is_file()
+    loaded = load_checkpoint(
+        checkpoint_path,
+        device="cpu",
+        expected_config=load_config(env_yaml),
+    )
+    assert loaded.metadata.training_seed == 3
+    assert loaded.metadata.environment_steps == 4
+    assert loaded.metadata.device == "cpu"
+
+
+def test_training_cli_fails_fast_when_requested_accelerator_unavailable(tmp_path):
+    results_dir = tmp_path / "cuda_results"
+
+    completed = run_train_cli(
+        "--preset",
+        "default",
+        "--total-environment-steps",
+        "4",
+        "--device",
+        "cuda",
+        "--results-dir",
+        str(results_dir),
+        extra_env={"CUDA_VISIBLE_DEVICES": ""},
+    )
+
+    assert completed.returncode != 0
+    assert "CUDA" in completed.stderr
+    assert "Traceback" not in completed.stderr
+    assert not results_dir.exists()
