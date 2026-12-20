@@ -8,9 +8,11 @@ from aeromarl.config import (
     config_from_args,
     load_config,
 )
-from aeromarl.env import AeroMARLEnv, Scenario
+from aeromarl.env import ACTION_DELTAS, DRONE_ACTIONS, AeroMARLEnv, Scenario
 
 __all__ = [
+    "ACTION_DELTAS",
+    "DRONE_ACTIONS",
     "AeroMARLEnv",
     "Config",
     "RewardWeights",

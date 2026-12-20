@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
@@ -18,6 +19,15 @@ CELL_DRONE = 3
 _MAX_BLOCK_SIZE = 3
 _MAX_GENERATION_ATTEMPTS = 1000
 _MAX_PLACEMENT_ATTEMPTS = 100
+
+DRONE_ACTIONS = ("up", "down", "left", "right", "stay")
+ACTION_DELTAS = {
+    "up": (-1, 0),
+    "down": (1, 0),
+    "left": (0, -1),
+    "right": (0, 1),
+    "stay": (0, 0),
+}
 
 Cell = tuple[int, int]
 
@@ -269,6 +279,7 @@ class AeroMARLEnv:
         self.open_cell_observations = 0
         self.steps = 0
         self.collisions = 0
+        self.drone_collisions: list[int] = []
         self.done = False
         self.seed: int | None = None
 
@@ -311,6 +322,7 @@ class AeroMARLEnv:
         self.open_cell_observations = 0
         self.steps = 0
         self.collisions = 0
+        self.drone_collisions = [0] * len(self.drone_positions)
         self.done = False
 
         self._apply_sensing()
@@ -319,6 +331,108 @@ class AeroMARLEnv:
         ]
         info = self._build_info(rewards=[0.0] * len(self.drone_positions))
         return observations, info
+
+    def _validate_actions(self, actions: Any) -> list[str]:
+        n_drones = len(self.drone_positions)
+        if isinstance(actions, (str, bytes, Mapping)):
+            raise ValueError(
+                "actions must be a sequence with one action per drone, not a "
+                "string or mapping"
+            )
+        try:
+            action_list = list(actions)
+        except TypeError as error:
+            raise ValueError(
+                "actions must be a sequence with one action per drone"
+            ) from error
+        if len(action_list) != n_drones:
+            raise ValueError(
+                f"expected {n_drones} action(s), one per drone, "
+                f"got {len(action_list)}"
+            )
+        for index, action in enumerate(action_list):
+            if not isinstance(action, str) or action not in ACTION_DELTAS:
+                allowed = ", ".join(repr(name) for name in DRONE_ACTIONS)
+                raise ValueError(
+                    f"invalid action {action!r} for drone {index}; "
+                    f"expected one of {allowed}"
+                )
+        return action_list
+
+    def _resolve_moves(
+        self, actions: Sequence[str]
+    ) -> tuple[list[Cell], list[bool]]:
+        targets: list[Cell] = []
+        collided = [False] * len(self.drone_positions)
+        occupied_at_start = set(self.drone_positions)
+        for index, (position, action) in enumerate(
+            zip(self.drone_positions, actions)
+        ):
+            if action == "stay":
+                targets.append(position)
+                continue
+            dr, dc = ACTION_DELTAS[action]
+            target = (position[0] + dr, position[1] + dc)
+            if (
+                not (0 <= target[0] < self.size and 0 <= target[1] < self.size)
+                or self.walls[target]
+                or target in occupied_at_start
+            ):
+                collided[index] = True
+                targets.append(position)
+            else:
+                targets.append(target)
+
+        target_counts = Counter(
+            target
+            for target, did_collide in zip(targets, collided)
+            if not did_collide
+        )
+        for index, (position, target) in enumerate(
+            zip(self.drone_positions, targets)
+        ):
+            if not collided[index] and target_counts[target] > 1:
+                collided[index] = True
+                targets[index] = position
+        return targets, collided
+
+    def step(
+        self, actions: Sequence[str]
+    ) -> tuple[list[dict[str, Any]], list[float], bool, dict[str, Any]]:
+        """Advance the world by one simultaneous step.
+
+        ``actions`` holds one action per drone, each one of
+        :data:`DRONE_ACTIONS`. Returns per-drone observations, the identical
+        team reward for every drone, the done flag, and an info summary.
+        """
+
+        if not self.drone_positions:
+            raise RuntimeError("reset() must be called before step()")
+        if self.done:
+            raise RuntimeError("episode is done; call reset() before stepping")
+        action_list = self._validate_actions(actions)
+
+        new_positions, collided = self._resolve_moves(action_list)
+        step_collisions = sum(collided)
+        for index, did_collide in enumerate(collided):
+            if did_collide:
+                self.collisions += 1
+                self.drone_collisions[index] += 1
+        self.drone_positions = new_positions
+
+        self.steps += 1
+        self._apply_sensing()
+        reward = (
+            self.config.rewards.step
+            + self.config.rewards.collision * step_collisions
+        )
+        rewards = [reward] * len(self.drone_positions)
+        self.done = self.steps >= self.config.step_limit
+        observations = [
+            self._observation(index) for index in range(len(self.drone_positions))
+        ]
+        info = self._build_info(rewards)
+        return observations, rewards, self.done, info
 
     def _apply_sensing(self) -> int:
         newly_covered = 0
@@ -386,6 +500,7 @@ class AeroMARLEnv:
             "steps": self.steps,
             "step_limit": self.config.step_limit,
             "collisions": self.collisions,
+            "drone_collisions": list(self.drone_collisions),
             "done": self.done,
             "reward": float(rewards[0]) if rewards else 0.0,
             "rewards": list(rewards),
