@@ -37,13 +37,13 @@ This creates the local `.venv` and installs the locked dependencies: `numpy`, `m
 
 | Workload | Requirement |
 |---|---|
-| Full multi-seed training (`scripts/train.py`, 300,000 steps per run) | **CUDA GPU with at least 16 GB VRAM** (for example an NVIDIA GeForce RTX 4060 Ti 16 GB). CPU and MPS are only for smoke tests and CI. |
+| Full multi-seed training (`scripts/train.py`, 300,000 steps per run) | **CUDA GPU with at least 16 GB nominal VRAM** (for example an NVIDIA GeForce RTX 4060 Ti 16 GB), enforced by `scripts/train.py`: `--device` defaults to `cuda`, CUDA devices below 16 GB nominal VRAM are rejected, and full-budget CPU/MPS runs are rejected (CPU/MPS only for tiny smoke budgets). |
 | Throughput benchmark (`scripts/benchmark_training.py`) | CUDA GPU; the script errors out on CPU/MPS. |
 | Final held-out evaluation (`scripts/run_final_evaluation.py`) | Defaults to CPU and is fast enough for 3 presets × 4 methods × 100 scenarios; `--device cuda` or `--device mps` is also accepted. |
 | Learned-policy playback (`scripts/run_learned_playback.py`) | Defaults to CPU; checkpoints can be loaded onto CPU, MPS, or CUDA at inference time. |
 | Demo, tests, CI, smoke training | CPU or MPS; no CUDA required. |
 
-Every CLI uses explicit device selection and fails fast when a requested accelerator is unavailable; `--device cuda` cannot silently fall back to CPU. For full training, do not use CPU/MPS: recorded CUDA runs take roughly 3.5–4.4 minutes per 300,000-step seed on an RTX 4060 Ti 16 GB (about 35 minutes for all nine runs sequentially). The recorded host reported `torch 2.16.0+cu132`, CUDA 13.2, and 15.6 GiB VRAM. Smoke tests and the pytest suite run without a GPU.
+CLI device selection fails fast when a requested accelerator is unavailable; `--device cuda` cannot silently fall back to CPU. `scripts/train.py` defaults `--device` to `cuda` and rejects CUDA devices with less than 16 GB nominal VRAM as well as full-budget CPU/MPS runs; CPU/MPS training is accepted only for tiny smoke budgets. For full training, do not use CPU/MPS: recorded CUDA runs take roughly 3.5–4.4 minutes per 300,000-step seed on an RTX 4060 Ti 16 GB (about 35 minutes for all nine runs sequentially). The recorded host reported `torch 2.16.0+cu132`, CUDA 13.2, and 15.6 GiB VRAM for its nominal-16-GB card. Smoke tests and the pytest suite run without a GPU.
 
 ## Quick checks
 
@@ -117,7 +117,7 @@ Scenario seeds are disjoint fixed ranges: **training** `0–999`, **validation**
 
 ## Part 2 training
 
-Full multi-seed training requires the CUDA GPU described under [Hardware requirements](#hardware-requirements); CPU/MPS is only for smoke tests and CI.
+Full multi-seed training requires the CUDA GPU described under [Hardware requirements](#hardware-requirements) (`scripts/train.py` defaults `--device` to `cuda`, rejects CUDA devices below 16 GB nominal VRAM, and rejects full-budget CPU/MPS runs); CPU/MPS is only for tiny smoke budgets and CI.
 
 ### Training configuration
 
@@ -143,7 +143,7 @@ Defaults are committed in `configs/training_default.yaml` and match `TrainingCon
 | Validation scenarios per check | `validation_scenario_count` | `30` | `--validation-scenarios` |
 | Validate before first update | `validate_at_start` | `true` | `--validate-at-start` / `--no-validate-at-start` |
 
-`scripts/train.py` also takes `--config FILE`, `--device` (default `cpu`; pass `--device cuda` for full runs), and `--results-dir` / `--output-dir` (default `results/train_<preset>_seed_<seed>` when omitted).
+`scripts/train.py` also takes `--config FILE`, `--device` (default `cuda`, required at ≥16 GB nominal VRAM for full runs; pass `--device cpu` or `--device mps` only with a tiny smoke-test step budget — full-budget CPU/MPS runs are rejected), and `--results-dir` / `--output-dir` (default `results/train_<preset>_seed_<seed>` when omitted).
 
 Each training rollout collects `num_envs × rollout_steps = 8 × 64 = 512` environment transitions; a 300,000-step run performs 586 PPO updates and 16 greedy validation checks. The reported checkpoint is selected **lexicographically by validation survivor detection rate (higher), then exploration coverage (higher), then lower mission efficiency, then earlier environment steps**. Selection uses only the 30 validation scenarios. Rewards are the raw Part 1 team reward credited identically to every drone, with no shaping. See [`docs/rl-primer.md`](docs/rl-primer.md) for the learning-method explanation and [`docs/part-2-training-runs.md`](docs/part-2-training-runs.md) for recorded benchmark details.
 
@@ -170,9 +170,10 @@ uv run python scripts/train.py \
   --results-dir results/train_default_seed_0
 ```
 
-All nine reported runs (3 presets × training seeds 0, 1, 2), from the repository root:
+All nine reported runs (3 presets × training seeds 0, 1, 2), from the repository root. Each run's stdout/stderr is captured to `results/console_logs/train_<preset>_seed_<seed>.log`, and the summarizer afterwards writes `results/training_runs_summary.json`:
 
 ```bash
+mkdir -p results/console_logs
 for preset in default hard_medium hard_large; do
   for seed in 0 1 2; do
     uv run python scripts/train.py \
@@ -180,12 +181,16 @@ for preset in default hard_medium hard_large; do
       --preset "$preset" \
       --seed "$seed" \
       --device cuda \
-      --results-dir "results/train_${preset}_seed_${seed}"
+      --results-dir "results/train_${preset}_seed_${seed}" \
+      > "results/console_logs/train_${preset}_seed_${seed}.log" 2>&1
   done
 done
+uv run python scripts/summarize_training_runs.py --results-dir results
 ```
 
-CPU/MPS smoke example (tiny budget; not a reported result):
+For a single run, add the same redirection, e.g. `> results/console_logs/train_default_seed_0.log 2>&1` (creating `results/console_logs/` first). After any training run(s), `uv run python scripts/summarize_training_runs.py --results-dir results` (re)generates `results/training_runs_summary.json` from the run directories under `results/`.
+
+CPU/MPS smoke example (tiny budget only — full-budget CPU/MPS runs are rejected; not a reported result):
 
 ```bash
 uv run python scripts/train.py \
@@ -235,7 +240,7 @@ CLI options:
 | `--presets` | all three | Subset of `default`, `hard_medium`, `hard_large` |
 | `--training-seeds` | `0 1 2` | Training seeds whose checkpoints are compared |
 
-The driver fails clearly if a checkpoint is missing or incompatible. Given the same checkpoints and test seeds, all JSON/CSV/Markdown/PNG outputs are deterministic and contain no timestamps or absolute paths.
+The driver fails clearly if a checkpoint is missing or incompatible. Given identical checkpoints and test seeds, all JSON/CSV/Markdown/PNG outputs are deterministic and reproducible (regeneration from the same checkpoints produces the same artifacts); the driver itself adds no new timestamps or absolute output paths, but generated JSON preserves embedded checkpoint metadata timestamps copied from the checkpoints loaded.
 
 Artifact layout under the git-ignored `results/final_evaluation/`:
 
@@ -256,7 +261,7 @@ results/final_evaluation/
     └── overview_comparison.png             # all presets: baseline vs learned seed mean
 ```
 
-Recorded results are summarised in [`docs/part-2-evaluation.md`](docs/part-2-evaluation.md) and analysed in [`docs/part-2-report.md`](docs/part-2-report.md). Headline finding: learned policies use far fewer collisions but trail the baseline explorer on held-out survivor detection and coverage, especially on `hard_medium` and `hard_large`; in `hard_large`, training seeds 0 and 1 completed no held-out missions, so mission efficiency is `n/a` for seed 0 and the seed aggregate uses finite seeds only.
+Recorded results are summarised in [`docs/part-2-evaluation.md`](docs/part-2-evaluation.md) and analysed in [`docs/part-2-report.md`](docs/part-2-report.md). Headline finding: learned policies use far fewer collisions and trail the baseline explorer on held-out survivor detection on all presets; on coverage they trail on `hard_medium` and `hard_large` but are at approximate parity on `default` (learned 0.799 vs baseline 0.797). In `hard_large`, training seed 0 completed zero held-out test missions (mission efficiency `n/a`) and seed 1 completed exactly one test mission (scenario 10071, in 10 steps), so the training-seed aggregate for mission efficiency uses the finite seeds (1 and 2) only; separately, seeds 0 and 1 each completed zero *validation* missions during training-time checkpoint selection.
 
 ## Part 2 learned-policy playback
 
@@ -282,7 +287,7 @@ The command loads and compatibility-checks the checkpoint, runs the greedy deter
 
 ## Reproduce everything from scratch
 
-Run these from the repository root on the target CUDA machine for full training (all generated outputs stay in the git-ignored `results/` area):
+Run these from the repository root on the target CUDA machine for full training (a CUDA GPU with at least 16 GB nominal VRAM; `scripts/train.py` defaults `--device` to `cuda` and rejects smaller CUDA devices and full-budget CPU/MPS runs — CPU/MPS only for tiny smoke budgets; all generated outputs stay in the git-ignored `results/` area):
 
 ```bash
 # 1. Environment and sanity checks
@@ -293,29 +298,36 @@ uv run python -c "import torch; assert torch.cuda.is_available(); print(torch.cu
 # 2. Optional throughput benchmark (CUDA)
 uv run python scripts/benchmark_training.py --device cuda --results-dir results
 
-# 3. Nine full training runs (3 presets x training seeds 0, 1, 2; CUDA)
+# 3. Nine full training runs (3 presets x training seeds 0, 1, 2; CUDA),
+#    capturing each run's stdout/stderr to results/console_logs/
+mkdir -p results/console_logs
 for preset in default hard_medium hard_large; do
   for seed in 0 1 2; do
     uv run python scripts/train.py \
       --config configs/training_default.yaml \
       --preset "$preset" --seed "$seed" --device cuda \
-      --results-dir "results/train_${preset}_seed_${seed}"
+      --results-dir "results/train_${preset}_seed_${seed}" \
+      > "results/console_logs/train_${preset}_seed_${seed}.log" 2>&1
   done
 done
 
-# 4. Held-out baseline-vs-learned comparison (CPU is sufficient)
+# 4. Machine-readable summary of the training runs
+#    (writes results/training_runs_summary.json)
+uv run python scripts/summarize_training_runs.py --results-dir results
+
+# 5. Held-out baseline-vs-learned comparison (CPU is sufficient)
 uv run python scripts/run_final_evaluation.py \
   --results-dir results --output-dir results/final_evaluation \
   --device cpu --scenario-count 100
 
-# 5. Baseline and learned playback examples
+# 6. Baseline and learned playback examples
 uv run python scripts/run_demo.py
 uv run python scripts/run_learned_playback.py \
   --checkpoint results/train_default_seed_0/checkpoint.pt \
   --preset default --seed 10000 --device cpu
 ```
 
-The recorded runs were produced from training code commit `2ac62f6` with absolute result paths under the planning repository's `results/` directory; using the relative paths above reproduces the same directory layout. Recorded benchmark and run summaries are stored at `results/training_benchmark.json` and `results/training_runs_summary.json`, and captured training console logs are under `results/console_logs/`.
+The recorded runs were produced from training code commit `2ac62f6` with absolute result paths under the planning repository's `results/` directory; using the relative paths above reproduces the same directory layout. Step 2 regenerates `results/training_benchmark.json`, step 3 regenerates each run directory plus its `results/console_logs/train_<preset>_seed_<seed>.log`, and step 4 regenerates `results/training_runs_summary.json`.
 
 ## Project layout
 
@@ -324,6 +336,7 @@ configs/default.yaml             Part 1 default episode settings
 configs/training_default.yaml    Part 2 default MAPPO training settings
 scripts/run_demo.py              Seeded baseline demo (metrics + GIF + JSON)
 scripts/train.py                 Config-driven MAPPO training CLI
+scripts/summarize_training_runs.py  Training-run summary JSON generator
 scripts/benchmark_training.py    CUDA throughput benchmark and budget projection
 scripts/run_final_evaluation.py  Held-out baseline-vs-learned comparison CLI
 scripts/run_learned_playback.py  Learned-policy playback CLI
