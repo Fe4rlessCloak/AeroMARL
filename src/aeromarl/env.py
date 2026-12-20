@@ -421,21 +421,27 @@ class AeroMARLEnv:
         self.drone_positions = new_positions
 
         self.steps += 1
-        self._apply_sensing()
+        newly_covered, newly_found = self._apply_sensing()
         reward = (
             self.config.rewards.step
             + self.config.rewards.collision * step_collisions
+            + self.config.rewards.new_coverage * newly_covered
+            + self.config.rewards.survivor * newly_found
         )
         rewards = [reward] * len(self.drone_positions)
-        self.done = self.steps >= self.config.step_limit
+        self.done = (
+            self.steps >= self.config.step_limit
+            or len(self.found_survivors) >= len(self.survivors)
+        )
         observations = [
             self._observation(index) for index in range(len(self.drone_positions))
         ]
         info = self._build_info(rewards)
         return observations, rewards, self.done, info
 
-    def _apply_sensing(self) -> int:
+    def _apply_sensing(self) -> tuple[int, int]:
         newly_covered = 0
+        newly_found: set[Cell] = set()
         for index, position in enumerate(self.drone_positions):
             memory = self.memories[index]
             for row, col in sensor_window_cells(
@@ -449,7 +455,13 @@ class AeroMARLEnv:
                     if not self.covered[row, col]:
                         self.covered[row, col] = True
                         newly_covered += 1
-        return newly_covered
+                    if (
+                        (row, col) in self.survivors
+                        and (row, col) not in self.found_survivors
+                    ):
+                        newly_found.add((row, col))
+        self.found_survivors.update(newly_found)
+        return newly_covered, len(newly_found)
 
     def _observation(self, index: int) -> dict[str, Any]:
         row, col = self.drone_positions[index]
