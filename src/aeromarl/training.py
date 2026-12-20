@@ -14,6 +14,7 @@ public names remain re-exported here for compatibility.
 from __future__ import annotations
 
 import math
+import os
 import random
 import time
 from dataclasses import dataclass
@@ -28,6 +29,7 @@ from aeromarl.checkpoint import (
     CheckpointMetadata,
     current_code_commit,
     save_checkpoint,
+    state_dict_to_cpu,
 )
 from aeromarl.config import Config
 from aeromarl.evaluation import evaluate_policy
@@ -57,6 +59,8 @@ from aeromarl.training_artifacts import (
 )
 from aeromarl.training_config import (
     DEFAULT_TRAINING_CONFIG_PATH,
+    FULL_TRAINING_MIN_CUDA_MEMORY_BYTES,
+    SMOKE_TRAINING_MAX_ENVIRONMENT_STEPS,
     TrainingConfig,
     add_training_arguments,
     load_training_config,
@@ -66,6 +70,8 @@ from aeromarl.training_config import (
 __all__ = [
     "DEFAULT_TRAINING_CONFIG_PATH",
     "DEFAULT_TRAINING_RESULTS_DIR",
+    "FULL_TRAINING_MIN_CUDA_MEMORY_BYTES",
+    "SMOKE_TRAINING_MAX_ENVIRONMENT_STEPS",
     "TRAINING_FORMAT",
     "TRAINING_FORMAT_VERSION",
     "TrainingConfig",
@@ -76,6 +82,7 @@ __all__ = [
     "load_training_config",
     "run_training",
     "training_config_from_args",
+    "validate_training_device_and_budget",
     "validation_rank_key",
 ]
 
@@ -176,13 +183,80 @@ def _evaluate_on_validation(
     return evaluation.summary.metrics
 
 
-def _snapshot_parameters(
-    module: torch.nn.Module,
-) -> dict[str, torch.Tensor]:
-    return {
-        name: tensor.detach().cpu().clone()
-        for name, tensor in module.state_dict().items()
-    }
+def _seed_training_run(seed: int, device: torch.device) -> None:
+    """Seed all RNGs and enable deterministic PyTorch/CUDA execution.
+
+    ``CUBLAS_WORKSPACE_CONFIG`` must be set before CUDA initialization for
+    deterministic cuBLAS GEMMs, so it is set here before any CUDA tensor is
+    created. Deterministic algorithms are enabled in warn-only mode so a
+    tiny CPU/MPS/CUDA smoke run still completes if an op lacks a
+    deterministic implementation on some backend, while every op used by
+    training (convolutions, linears, sampling via seeded CPU generators)
+    runs deterministically.
+    """
+
+    if device.type == "cuda":
+        os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+    random.seed(seed)
+    np.random.seed(seed % (2**32))
+    torch.manual_seed(seed)
+    if device.type == "cuda" and torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+    torch.use_deterministic_algorithms(True, warn_only=True)
+    cudnn = getattr(torch.backends, "cudnn", None)
+    if cudnn is not None:
+        cudnn.deterministic = True
+        cudnn.benchmark = False
+
+
+def validate_training_device_and_budget(
+    device: str | torch.device,
+    total_environment_steps: int,
+) -> torch.device:
+    """Resolve ``device`` and enforce the ADR-0002 training device rules.
+
+    Budgets at or below ``SMOKE_TRAINING_MAX_ENVIRONMENT_STEPS`` are smoke
+    runs and may use CPU, MPS, or any available CUDA device. Larger budgets
+    are full training: they require CUDA with at least
+    ``FULL_TRAINING_MIN_CUDA_MEMORY_BYTES`` (16 GB decimal) of nominal VRAM.
+    Unavailable accelerators fail fast via :func:`resolve_device`.
+    """
+
+    if (
+        isinstance(total_environment_steps, bool)
+        or not isinstance(total_environment_steps, int)
+        or total_environment_steps < 1
+    ):
+        raise ValueError("total environment steps must be a positive integer")
+    # Set the deterministic-cuBLAS config before device resolution can
+    # initialize a CUDA context; invalid devices still fail in resolve_device.
+    try:
+        requested_type = torch.device(device).type
+    except (RuntimeError, TypeError, ValueError):
+        requested_type = None
+    if requested_type == "cuda":
+        os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+    resolved_device = resolve_device(device)
+    if total_environment_steps <= SMOKE_TRAINING_MAX_ENVIRONMENT_STEPS:
+        return resolved_device
+    if resolved_device.type != "cuda":
+        raise ValueError(
+            "full training "
+            f"({total_environment_steps} environment steps) requires a CUDA "
+            "GPU with at least 16 GB VRAM; CPU/MPS are limited to smoke "
+            f"budgets of at most {SMOKE_TRAINING_MAX_ENVIRONMENT_STEPS} "
+            "environment steps"
+        )
+    total_memory = torch.cuda.get_device_properties(
+        resolved_device
+    ).total_memory
+    if total_memory < FULL_TRAINING_MIN_CUDA_MEMORY_BYTES:
+        raise ValueError(
+            "full training requires a CUDA GPU with at least 16 GB VRAM "
+            f"({FULL_TRAINING_MIN_CUDA_MEMORY_BYTES} bytes); device "
+            f"{str(resolved_device)!r} reports only {total_memory} bytes"
+        )
+    return resolved_device
 
 
 def run_training(
@@ -201,13 +275,17 @@ def run_training(
     are written to ``results_dir``; when omitted they go under
     ``results/train_<preset>_seed_<seed>``. The requested ``device`` is
     resolved explicitly and unavailable accelerators fail fast before any
-    artifact is created.
+    artifact is created. Full-training budgets (above
+    ``SMOKE_TRAINING_MAX_ENVIRONMENT_STEPS``) additionally require CUDA with
+    at least 16 GB VRAM per ADR-0002; CPU/MPS are smoke-only.
     """
 
     resolved_config = config if config is not None else TrainingConfig()
     if not isinstance(resolved_config, TrainingConfig):
         raise TypeError("config must be a TrainingConfig")
-    resolved_device = resolve_device(device)
+    resolved_device = validate_training_device_and_budget(
+        device, resolved_config.total_environment_steps
+    )
     if network_config is not None and not isinstance(
         network_config, NetworkConfig
     ):
@@ -219,9 +297,7 @@ def run_training(
     if not isinstance(resolved_commit, str) or not resolved_commit:
         raise ValueError("code_commit must be a non-empty string")
 
-    random.seed(resolved_config.seed)
-    np.random.seed(resolved_config.seed % (2**32))
-    torch.manual_seed(resolved_config.seed)
+    _seed_training_run(resolved_config.seed, resolved_device)
 
     policy = LearnedPolicy(
         env_config=resolved_env_config,
@@ -294,8 +370,8 @@ def run_training(
         if best_key is None or key < best_key:
             best_key = key
             best_validation = record
-            best_actor_state = _snapshot_parameters(policy.actor)
-            best_critic_state = _snapshot_parameters(policy.critic)
+            best_actor_state = state_dict_to_cpu(policy.actor)
+            best_critic_state = state_dict_to_cpu(policy.critic)
         return record
 
     if resolved_config.validate_at_start:
