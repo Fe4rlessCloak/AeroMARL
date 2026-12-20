@@ -1,0 +1,239 @@
+import numpy as np
+import pytest
+
+from aeromarl import (
+    AeroMARLEnv,
+    BaselineExplorer,
+    DRONE_ACTIONS,
+    Scenario,
+    load_config,
+    run_episode,
+)
+
+
+class ScenarioEnv(AeroMARLEnv):
+    """Environment that resets onto a fixed scenario for runner tests."""
+
+    def __init__(self, config, scenario):
+        super().__init__(config)
+        self._scenario = scenario
+
+    def reset(self, seed=None, scenario=None):
+        return super().reset(
+            seed=seed, scenario=scenario if scenario is not None else self._scenario
+        )
+
+
+def make_env(**overrides):
+    settings = {
+        "size": 8,
+        "drones": 3,
+        "survivors": 2,
+        "sensor_radius": 1,
+        "step_limit": 40,
+    }
+    settings.update(overrides)
+    return AeroMARLEnv(load_config(overrides=settings))
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_baseline_produces_legal_actions_for_every_drone_and_terminates(seed):
+    env = make_env()
+    baseline = BaselineExplorer()
+
+    result = run_episode(env, baseline, seed=seed)
+
+    assert result.transitions
+    for transition in result.transitions:
+        assert len(transition.actions) == env.config.drones
+        assert all(action in DRONE_ACTIONS for action in transition.actions)
+        positions = [obs["position"] for obs in transition.next_observations]
+        assert len(set(positions)) == len(positions)
+    assert result.done is True
+    assert result.steps <= env.config.step_limit
+    assert result.steps == len(result.transitions)
+    assert result.summary["steps"] == len(result.transitions)
+
+
+def test_baseline_episode_is_reproducible_for_the_same_settings_and_seed():
+    env = make_env()
+    first = run_episode(env, BaselineExplorer(), seed=11)
+    second = run_episode(make_env(), BaselineExplorer(), seed=11)
+
+    assert first == second
+    assert any(
+        action != "stay"
+        for transition in first.transitions
+        for action in transition.actions
+    )
+
+
+def memory_grid(size):
+    return np.full((size, size), -1, dtype=np.int8)
+
+
+WALL = 1
+OPEN = 0
+UNKNOWN = -1
+
+
+def observation(position, memory):
+    return {
+        "position": position,
+        "sensor": np.zeros((3, 3), dtype=np.int8),
+        "memory": np.asarray(memory, dtype=np.int8),
+    }
+
+
+def test_baseline_action_for_a_drone_uses_only_that_drones_own_observation():
+    first_memory = np.full((5, 5), WALL, dtype=np.int8)
+    first_memory[2, 2] = OPEN
+    first_memory[2, 3] = OPEN
+    first_memory[0, 3] = UNKNOWN
+    first_observation = observation((2, 2), first_memory)
+
+    second_memory = np.full((5, 5), WALL, dtype=np.int8)
+    second_memory[4, 4] = OPEN
+    second_memory[3, 4] = OPEN
+    second_memory[0, 0] = UNKNOWN
+    second_observation = observation((4, 4), second_memory)
+
+    baseline = BaselineExplorer()
+    alone_first = baseline([first_observation])[0]
+    alone_second = baseline([second_observation])[0]
+
+    assert baseline([first_observation, second_observation]) == [
+        alone_first,
+        alone_second,
+    ]
+    forged_second = observation((0, 0), np.full((5, 5), UNKNOWN, dtype=np.int8))
+    assert baseline([first_observation, forged_second])[0] == alone_first
+
+
+def known_walls(size):
+    return np.full((size, size), WALL, dtype=np.int8)
+
+
+def test_baseline_follows_the_shortest_known_path_to_the_nearest_frontier():
+    memory = known_walls(5)
+    for cell in [
+        (2, 2),
+        (2, 1),
+        (2, 0),
+        (1, 0),
+        (0, 0),
+        (0, 1),
+        (0, 2),
+        (0, 3),
+    ]:
+        memory[cell] = OPEN
+    memory[0, 4] = UNKNOWN  # frontier is (0, 3), reachable only via the detour
+
+    baseline = BaselineExplorer()
+
+    assert baseline([observation((2, 2), memory)]) == ["left"]
+
+
+def test_baseline_breaks_frontier_ties_by_row_major_cell_index():
+    row_tie_memory = known_walls(5)
+    for cell in [(2, 2), (1, 2), (0, 2), (2, 3), (2, 4)]:
+        row_tie_memory[cell] = OPEN
+    row_tie_memory[0, 3] = UNKNOWN  # frontier (0, 2), distance 2
+    row_tie_memory[1, 4] = UNKNOWN  # frontier (2, 4), distance 2
+
+    column_tie_memory = known_walls(5)
+    for cell in [(2, 2), (2, 1), (2, 0), (2, 3), (2, 4)]:
+        column_tie_memory[cell] = OPEN
+    column_tie_memory[1, 0] = UNKNOWN  # frontier (2, 0), distance 2
+    column_tie_memory[1, 4] = UNKNOWN  # frontier (2, 4), distance 2
+
+    baseline = BaselineExplorer()
+
+    assert baseline([observation((2, 2), row_tie_memory)]) == ["up"]
+    assert baseline([observation((2, 2), column_tie_memory)]) == ["left"]
+
+
+def test_baseline_stays_when_no_frontier_exists():
+    all_known_open = np.full((5, 5), OPEN, dtype=np.int8)
+    isolated_known_cell = known_walls(5)
+    isolated_known_cell[2, 2] = OPEN
+    baseline = BaselineExplorer()
+
+    assert baseline([observation((2, 2), all_known_open)]) == ["stay"]
+    assert baseline([observation((2, 2), isolated_known_cell)]) == ["stay"]
+
+
+def test_baseline_calls_through_runner_follow_frontier_and_stay_without_one():
+    frontier_scenario = Scenario(
+        map=np.zeros((5, 5), dtype=bool),
+        drone_starts=[(2, 2)],
+        survivor_cells=[(0, 0)],
+    )
+    frontier_env = ScenarioEnv(
+        load_config(
+            overrides={
+                "drones": 1,
+                "survivors": 1,
+                "sensor_radius": 1,
+                "step_limit": 1,
+            }
+        ),
+        frontier_scenario,
+    )
+    frontier_result = run_episode(frontier_env, BaselineExplorer(), seed=0)
+    assert frontier_result.actions == [["up"]]
+    assert frontier_result.transitions[0].next_observations[0]["position"] == (1, 2)
+
+    known_scenario = Scenario(
+        map=np.zeros((3, 3), dtype=bool),
+        drone_starts=[(1, 1)],
+        survivor_cells=[],
+    )
+    known_env = ScenarioEnv(
+        load_config(
+            overrides={
+                "drones": 1,
+                "survivors": 0,
+                "sensor_radius": 5,
+                "step_limit": 5,
+            }
+        ),
+        known_scenario,
+    )
+    known_result = run_episode(known_env, BaselineExplorer(), seed=0)
+    assert known_result.actions == [["stay"]]
+    assert known_result.transitions[0].next_observations[0]["position"] == (1, 1)
+
+
+def test_baseline_stays_after_a_collision_and_replans_from_its_position_next_step():
+    scenario = Scenario(
+        map=np.zeros((5, 5), dtype=bool),
+        drone_starts=[(0, 0), (0, 1)],
+        survivor_cells=[(4, 4)],
+    )
+    env = ScenarioEnv(
+        load_config(
+            overrides={
+                "drones": 2,
+                "survivors": 1,
+                "sensor_radius": 1,
+                "step_limit": 2,
+            }
+        ),
+        scenario,
+    )
+
+    result = run_episode(env, BaselineExplorer(), seed=0)
+
+    assert len(result.transitions) == 2
+    first, second = result.transitions
+    assert first.actions == ["right", "right"]
+    assert first.info["drone_collisions"] == [1, 0]
+    assert first.info["drone_positions"] == [(0, 0), (0, 2)]
+    assert first.done is False
+    # Next step the collided drone re-plans from (0, 0) and its move succeeds
+    # because the other drone has moved on.
+    assert second.actions == ["right", "right"]
+    assert second.info["drone_collisions"] == [1, 0]
+    assert second.info["drone_positions"] == [(0, 1), (0, 3)]
+    assert second.done is True
