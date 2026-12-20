@@ -3,14 +3,11 @@ import pytest
 
 from aeromarl import AeroMARLEnv, Scenario, load_config
 from aeromarl.env import CELL_DRONE, CELL_OPEN, CELL_SURVIVOR, CELL_UNKNOWN, CELL_WALL
+from support import open_map
 
 
 def make_env(**overrides):
     return AeroMARLEnv(load_config(overrides=overrides))
-
-
-def open_map(size):
-    return np.zeros((size, size), dtype=bool)
 
 
 def test_step_rewards_newly_covered_cells_once_across_drones():
@@ -65,7 +62,7 @@ def test_walls_are_never_covered_and_sensor_sees_through_them():
     assert done is False
 
 
-def test_survivor_is_found_after_movement_and_removed_from_later_sensor():
+def test_survivor_is_visible_in_the_sensor_snapshot_on_its_detection_step():
     scenario = Scenario(
         map=open_map(7),
         drone_starts=[(0, 0)],
@@ -87,7 +84,8 @@ def test_survivor_is_found_after_movement_and_removed_from_later_sensor():
     assert info["rewards"] == pytest.approx([10.19])
     assert done is True
     assert info["done"] is True
-    assert not (observations[0]["sensor"] == CELL_SURVIVOR).any()
+    # The newly found survivor is in this detection step's snapshot.
+    assert observations[0]["sensor"][0, 2] == CELL_SURVIVOR
     with pytest.raises(RuntimeError):
         env.step(["stay"])
 
@@ -114,8 +112,35 @@ def test_survivor_in_two_windows_is_credited_once_to_the_whole_team():
     assert info["rewards"] == pytest.approx([10.19, 10.19])
     assert done is True
     assert info["done"] is True
+    # Every drone whose window contains the newly found survivor sees it.
+    assert observations[0]["sensor"][0, 2] == CELL_SURVIVOR
+    assert observations[1]["sensor"][0, 0] == CELL_SURVIVOR
+
+
+def test_found_survivor_disappears_from_detecting_drones_next_step():
+    scenario = Scenario(
+        map=open_map(7),
+        drone_starts=[(0, 0), (0, 4)],
+        survivor_cells=[(0, 2), (6, 6)],
+    )
+    env = make_env(sensor_radius=1)
+    env.reset(seed=0, scenario=scenario)
+
+    observations, _, done, info = env.step(["right", "left"])
+
+    assert done is False
+    assert info["found_count"] == 1
+    assert observations[0]["sensor"][0, 2] == CELL_SURVIVOR
+    assert observations[1]["sensor"][0, 0] == CELL_SURVIVOR
+
+    next_observations, _, next_done, next_info = env.step(["stay", "stay"])
+
+    assert next_done is False
+    assert next_info["found_count"] == 1
+    assert next_observations[0]["sensor"][0, 2] == CELL_OPEN
+    assert next_observations[1]["sensor"][0, 0] == CELL_OPEN
     assert all(
-        not (obs["sensor"] == CELL_SURVIVOR).any() for obs in observations
+        not (obs["sensor"] == CELL_SURVIVOR).any() for obs in next_observations
     )
 
 
@@ -128,12 +153,13 @@ def test_survivor_cannot_be_found_or_rewarded_twice():
     env = make_env(sensor_radius=1)
     env.reset(seed=0, scenario=scenario)
 
-    _, rewards_1, done_1, info_1 = env.step(["right"])
+    observations_1, rewards_1, done_1, info_1 = env.step(["right"])
 
     assert rewards_1 == pytest.approx([10.19])
     assert done_1 is False
     assert info_1["found_count"] == 1
     assert info_1["covered_open_cells"] == 6
+    assert observations_1[0]["sensor"][0, 2] == CELL_SURVIVOR
 
     observations, rewards_2, done_2, info_2 = env.step(["right"])
 

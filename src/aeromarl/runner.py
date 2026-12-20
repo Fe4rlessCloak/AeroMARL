@@ -9,10 +9,25 @@ rewards, and summary statistics needed by metrics and playback.
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 from typing import Any, Callable, Sequence
 
 import numpy as np
+
+
+def _snapshot(value: Any) -> Any:
+    """Recursively copy recorded values away from caller-owned objects."""
+
+    if isinstance(value, np.ndarray):
+        return value.copy()
+    if isinstance(value, dict):
+        return {key: _snapshot(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_snapshot(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_snapshot(item) for item in value)
+    return copy.deepcopy(value)
 
 
 def _values_equal(left: Any, right: Any) -> bool:
@@ -98,23 +113,24 @@ def run_episode(
     """Reset ``environment`` with ``seed`` and run until the episode is done."""
 
     observations, info = environment.reset(seed=seed)
-    initial_observations = list(observations)
-    initial_info = info
+    initial_observations = _snapshot(observations)
+    initial_info = _snapshot(info)
     transitions: list[Transition] = []
-    total_rewards = [0.0] * len(initial_observations)
+    total_rewards = [0.0] * len(observations)
     done = bool(info.get("done", False))
 
     while not done:
+        step_observations = _snapshot(observations)
         actions = [str(action) for action in policy(observations)]
         next_observations, rewards, done, info = environment.step(actions)
         transitions.append(
             Transition(
-                observations=list(observations),
+                observations=step_observations,
                 actions=actions,
-                rewards=list(rewards),
-                next_observations=list(next_observations),
+                rewards=[float(reward) for reward in rewards],
+                next_observations=_snapshot(next_observations),
                 done=bool(done),
-                info=info,
+                info=_snapshot(info),
             )
         )
         total_rewards = [
@@ -123,8 +139,8 @@ def run_episode(
         ]
         observations = next_observations
 
-    final_info = info
-    summary = dict(final_info)
+    final_info = _snapshot(info)
+    summary = _snapshot(final_info)
     summary["total_rewards"] = list(total_rewards)
     return EpisodeResult(
         seed=seed,

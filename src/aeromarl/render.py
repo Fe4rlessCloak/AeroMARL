@@ -10,6 +10,7 @@ Agg canvas directly, so no interactive display or GUI backend is required.
 from __future__ import annotations
 
 import colorsys
+import math
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -45,6 +46,9 @@ DEFAULT_FPS = 4.0
 DEFAULT_TRAIL_LENGTH = 8
 
 _GOLDEN_RATIO_CONJUGATE = 0.618033988749895
+# The fixed-saturation/value HSV generator has a finite quantized palette
+# (978 generated colours); cap attempts so exhaustion raises instead of looping.
+_MAX_GENERATED_COLOR_ATTEMPTS = 10_000
 
 
 def _generated_drone_color(index: int) -> str:
@@ -68,6 +72,11 @@ def drone_colors(count: int) -> tuple[str, ...]:
     used = set(colors)
     generated_index = 0
     while len(colors) < count:
+        if generated_index >= _MAX_GENERATED_COLOR_ATTEMPTS:
+            raise ValueError(
+                f"cannot generate {count} distinct drone colours: "
+                f"only {len(colors)} distinct colours are available"
+            )
         color = _generated_drone_color(generated_index)
         generated_index += 1
         if color not in used:
@@ -104,6 +113,8 @@ def render_gif(
     folder as ``<results_dir>/playback_seed_<seed>.gif``.
     """
 
+    if not math.isfinite(fps) or fps <= 0:
+        raise ValueError("fps must be a positive finite number")
     if output_path is None:
         base_dir = (
             Path(results_dir)

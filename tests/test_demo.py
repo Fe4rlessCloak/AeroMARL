@@ -115,6 +115,58 @@ def test_demo_runs_small_scenario_writes_gif_and_prints_five_metrics(tmp_path: P
     )
 
 
+def test_demo_metrics_json_is_strict_and_rejects_nan_constants(tmp_path: Path):
+    output_path = tmp_path / "strict.gif"
+
+    completed = run_demo_cli(
+        "--size",
+        "8",
+        "--wall-density",
+        "0.0",
+        "--drones",
+        "2",
+        "--survivors",
+        "1",
+        "--sensor-radius",
+        "1",
+        "--steps",
+        "4",
+        "--seed",
+        "5",
+        "--output",
+        str(output_path),
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    metrics_path = output_path.with_suffix(".json")
+    raw = metrics_path.read_text()
+
+    def reject_constant(token):
+        raise AssertionError(f"non-standard JSON constant {token}")
+
+    data = json.loads(raw, parse_constant=reject_constant)
+    assert data["seed"] == 5
+    assert "NaN" not in raw
+    assert "Infinity" not in raw
+
+
+def test_demo_cli_rejects_non_finite_settings_cleanly(tmp_path: Path):
+    output_path = tmp_path / "bad.gif"
+
+    completed = run_demo_cli(
+        "--step-cost",
+        "nan",
+        "--output",
+        str(output_path),
+    )
+
+    assert completed.returncode != 0
+    assert "finite" in completed.stderr
+    assert "Traceback" not in completed.stderr
+    assert not output_path.exists()
+    assert not output_path.with_suffix(".json").exists()
+
+
 def test_demo_uses_default_seed_when_unspecified(tmp_path: Path):
     output_path = tmp_path / "demo_default_seed.gif"
 

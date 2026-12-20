@@ -110,3 +110,34 @@ def test_cli_without_overrides_uses_yaml_defaults():
     config = config_from_args(parser.parse_args([]))
 
     assert config == Config()
+
+
+@pytest.mark.parametrize(
+    "field", ["survivor", "new_coverage", "step", "collision"]
+)
+@pytest.mark.parametrize(
+    "value", [float("nan"), float("inf"), float("-inf")]
+)
+def test_reward_weights_reject_non_finite_values(field, value):
+    with pytest.raises(ValueError, match=field):
+        RewardWeights(**{field: value})
+
+
+@pytest.mark.parametrize(
+    "value", [float("nan"), float("inf"), float("-inf")]
+)
+def test_config_rejects_non_finite_wall_density(value):
+    with pytest.raises(ValueError, match="wall_density"):
+        load_config(overrides={"wall_density": value})
+
+
+@pytest.mark.parametrize(
+    "flag", ["--survivor-reward", "--coverage-reward", "--step-cost", "--collision-penalty"]
+)
+def test_cli_rejects_non_finite_reward_values(flag):
+    parser = argparse.ArgumentParser()
+    add_config_arguments(parser)
+    args = parser.parse_args([flag, "nan"])
+
+    with pytest.raises(ValueError, match="finite"):
+        config_from_args(args)

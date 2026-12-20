@@ -126,7 +126,12 @@ def run_demo(
     metrics_path = metrics_output_path(output_path)
     metrics_path.parent.mkdir(parents=True, exist_ok=True)
     metrics_path.write_text(
-        json.dumps(_metrics_payload(config, result, metrics, seed), indent=2) + "\n",
+        json.dumps(
+            _metrics_payload(config, result, metrics, seed),
+            indent=2,
+            allow_nan=False,
+        )
+        + "\n",
         encoding="utf-8",
     )
     return result, metrics, output_path, seed
@@ -152,10 +157,13 @@ def format_metrics(metrics: EpisodeMetrics) -> str:
 def main(argv=None) -> int:
     parser = build_demo_parser()
     args = parser.parse_args(argv)
-    config = config_from_args(args)
-    result, metrics, output_path, seed = run_demo(
-        config, args.output, fps=args.fps
-    )
+    try:
+        config = config_from_args(args)
+        result, metrics, output_path, seed = run_demo(
+            config, args.output, fps=args.fps
+        )
+    except ValueError as error:
+        parser.error(str(error))
 
     print(
         f"AeroMARL baseline demo: seed {seed}, {config.size}x{config.size} map, "

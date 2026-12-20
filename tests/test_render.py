@@ -1,23 +1,13 @@
+import time
 from pathlib import Path
 
 import numpy as np
+import pytest
 from PIL import Image
 
-from aeromarl import AeroMARLEnv, Scenario, load_config, run_episode
+from aeromarl import Scenario, load_config, run_episode
 from aeromarl.render import DRONE_COLORS, drone_colors, render_gif
-
-
-class ScenarioEnv(AeroMARLEnv):
-    """Environment that resets onto a fixed scenario for render tests."""
-
-    def __init__(self, config, scenario):
-        super().__init__(config)
-        self._scenario = scenario
-
-    def reset(self, seed=None, scenario=None):
-        return super().reset(
-            seed=seed, scenario=scenario if scenario is not None else self._scenario
-        )
+from support import ScenarioEnv
 
 
 def small_episode():
@@ -53,6 +43,32 @@ def test_drone_colors_are_distinct_beyond_the_base_palette():
     assert tuple(colors[: len(DRONE_COLORS)]) == DRONE_COLORS
     assert len(colors) == 14
     assert len(set(colors)) == 14
+
+
+def test_drone_colors_supports_twelve_drones():
+    colors = drone_colors(12)
+
+    assert len(colors) == 12
+    assert len(set(colors)) == 12
+
+
+def test_drone_colors_rejects_exhausted_palette_promptly():
+    start = time.monotonic()
+
+    with pytest.raises(ValueError, match="distinct drone colours"):
+        drone_colors(987)
+
+    assert time.monotonic() - start < 5.0
+
+
+def test_render_gif_rejects_invalid_fps(tmp_path: Path):
+    result = small_episode()
+
+    for invalid_fps in (0, -1.0, float("nan"), float("inf")):
+        output_path = tmp_path / "invalid_fps.gif"
+        with pytest.raises(ValueError, match="fps"):
+            render_gif(result, output_path, fps=invalid_fps)
+        assert not output_path.exists()
 
 
 def test_render_gif_supports_more_than_eight_drones(tmp_path: Path):
