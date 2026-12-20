@@ -192,11 +192,20 @@ def current_code_commit(cwd: Path | str | None = None) -> str:
     return commit if commit else "unknown"
 
 
-def _state_dict_to_cpu(module: torch.nn.Module) -> dict[str, torch.Tensor]:
+def state_dict_to_cpu(module: torch.nn.Module) -> dict[str, torch.Tensor]:
+    """Return a detached CPU clone snapshot of ``module``'s state dict.
+
+    Shared by checkpoint saving and training-time best-parameter snapshots so
+    both store identical, mutation-isolated CPU tensors.
+    """
+
     return {
         name: tensor.detach().cpu().clone()
         for name, tensor in module.state_dict().items()
     }
+
+
+_state_dict_to_cpu = state_dict_to_cpu
 
 
 def save_checkpoint(
@@ -233,8 +242,8 @@ def save_checkpoint(
         "format_version": CHECKPOINT_VERSION,
         "architecture": policy.network_config.to_dict(),
         "env_config": config_to_dict(policy.env_config),
-        "actor_state_dict": _state_dict_to_cpu(policy.actor),
-        "critic_state_dict": _state_dict_to_cpu(policy.critic),
+        "actor_state_dict": state_dict_to_cpu(policy.actor),
+        "critic_state_dict": state_dict_to_cpu(policy.critic),
         "metadata": resolved_metadata.to_dict(),
     }
     checkpoint_path = Path(path)

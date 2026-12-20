@@ -38,8 +38,10 @@ def build_train_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--device",
         type=str,
-        default="cpu",
-        help="explicit torch device (cpu, mps, or cuda; default: cpu)",
+        default="cuda",
+        help="explicit torch device (cpu, mps, or cuda; default: cuda; "
+        "full training requires CUDA with >=16 GB VRAM, CPU/MPS only for "
+        "smoke budgets <=10000 environment steps)",
     )
     parser.add_argument(
         "--results-dir",

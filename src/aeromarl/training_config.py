@@ -20,6 +20,13 @@ DEFAULT_TRAINING_CONFIG_PATH = (
     Path(__file__).resolve().parents[2] / "configs" / "training_default.yaml"
 )
 
+# ADR-0002 device/budget requirements: budgets above the smoke threshold are
+# full training and require a CUDA GPU with at least 16 GB nominal VRAM
+# (16e9 bytes, so a nominal 16 GB card reporting ~15.6 GiB qualifies).
+# CPU/MPS training is limited to smoke budgets at or below this threshold.
+SMOKE_TRAINING_MAX_ENVIRONMENT_STEPS = 10_000
+FULL_TRAINING_MIN_CUDA_MEMORY_BYTES = 16_000_000_000
+
 _PPO_DEFAULTS = PPOConfig()
 _PPO_FIELD_NAMES = tuple(field.name for field in fields(PPOConfig))
 
@@ -190,7 +197,8 @@ def add_training_arguments(
         dest="total_environment_steps",
         type=int,
         default=None,
-        help="environment-step budget",
+        help="environment-step budget (budgets above 10000 are full training "
+        "and require CUDA with >=16 GB VRAM; CPU/MPS are smoke-only)",
     )
     parser.add_argument(
         "--num-envs", dest="num_envs", type=int, default=None

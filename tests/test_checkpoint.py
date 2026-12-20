@@ -18,6 +18,7 @@ from aeromarl.checkpoint import (
     current_code_commit,
     load_checkpoint,
     save_checkpoint,
+    state_dict_to_cpu,
 )
 from aeromarl.config import config_to_dict
 from support import (
@@ -99,6 +100,30 @@ def test_checkpoint_round_trip_reproduces_deterministic_actions_and_metadata(
     loaded_result = run_episode(env, loaded, seed=21)
     assert original_result.actions == loaded_result.actions
     assert original_result.total_rewards == loaded_result.total_rewards
+
+
+def test_state_dict_to_cpu_returns_detached_cpu_clone_snapshot():
+    policy = make_policy(seed=13)
+    if torch.cuda.is_available():
+        policy.to("cuda")
+
+    snapshot = state_dict_to_cpu(policy.actor)
+
+    assert snapshot.keys() == policy.actor.state_dict().keys()
+    for name, tensor in snapshot.items():
+        assert tensor.device.type == "cpu"
+        assert not tensor.requires_grad
+        assert torch.equal(tensor, policy.actor.state_dict()[name].cpu())
+
+    # The snapshot is a clone: later mutations on either side stay isolated.
+    first_name = next(iter(snapshot))
+    expected = snapshot[first_name].clone()
+    with torch.no_grad():
+        snapshot[first_name].add_(1.0)
+    assert not torch.equal(snapshot[first_name], expected)
+    assert torch.equal(
+        policy.actor.state_dict()[first_name].cpu(), expected
+    )
 
 
 def test_checkpoint_save_uses_policy_metadata_when_omitted(tmp_path):

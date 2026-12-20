@@ -1,10 +1,12 @@
 import csv
+import importlib.util
 import json
 import math
 import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -18,9 +20,12 @@ from aeromarl import (
 from aeromarl.adapter import TrainingEnvAdapter
 from aeromarl.networks import NetworkConfig
 from aeromarl.training import (
+    FULL_TRAINING_MIN_CUDA_MEMORY_BYTES,
+    SMOKE_TRAINING_MAX_ENVIRONMENT_STEPS,
     TrainingConfig,
     load_training_config,
     run_training,
+    validate_training_device_and_budget,
     validation_rank_key,
 )
 
@@ -69,6 +74,18 @@ def run_tiny_training(tmp_path, *, name="run", device="cpu", **overrides):
         results_dir=tmp_path / name,
         code_commit="test-commit",
         network_config=tiny_network_config(),
+    )
+
+
+def mock_cuda_device(monkeypatch, total_memory_bytes):
+    properties = SimpleNamespace(total_memory=total_memory_bytes)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda device=None: properties,
     )
 
 
@@ -172,6 +189,177 @@ def test_training_config_rejects_unknown_yaml_keys(tmp_path: Path):
     yaml_path.write_text("not_a_setting: 1\n")
     with pytest.raises(ValueError, match="unknown"):
         load_training_config(yaml_path)
+
+
+def test_full_training_budget_and_cuda_requirements_match_adr():
+    # ADR-0002: full training is the recorded 300,000-step budget on CUDA
+    # with at least 16 GB (decimal) nominal VRAM; CPU/MPS are smoke only.
+    assert TrainingConfig().total_environment_steps == 300_000
+    assert SMOKE_TRAINING_MAX_ENVIRONMENT_STEPS == 10_000
+    assert FULL_TRAINING_MIN_CUDA_MEMORY_BYTES == 16_000_000_000
+
+
+@pytest.mark.parametrize(
+    ("device", "steps"),
+    [
+        ("cpu", 1),
+        ("cpu", SMOKE_TRAINING_MAX_ENVIRONMENT_STEPS),
+    ],
+)
+def test_validate_training_device_and_budget_allows_cpu_smoke_budgets(
+    device, steps
+):
+    resolved = validate_training_device_and_budget(device, steps)
+
+    assert resolved == torch.device(device)
+
+
+@pytest.mark.parametrize("device", ["cpu", "mps"])
+def test_validate_training_device_and_budget_rejects_non_cuda_full_budgets(
+    device, monkeypatch
+):
+    if device == "mps":
+        monkeypatch.setattr(
+            torch.backends.mps, "is_available", lambda: True, raising=False
+        )
+
+    with pytest.raises(ValueError, match="smoke"):
+        validate_training_device_and_budget(
+            device, SMOKE_TRAINING_MAX_ENVIRONMENT_STEPS + 1
+        )
+    with pytest.raises(ValueError, match="CUDA"):
+        validate_training_device_and_budget(device, 300_000)
+
+
+@pytest.mark.parametrize(
+    "total_memory_bytes",
+    [
+        FULL_TRAINING_MIN_CUDA_MEMORY_BYTES,
+        16_773_218_304,  # RTX 4060 Ti nominal 16 GB (~15.6 GiB)
+    ],
+)
+def test_validate_training_device_and_budget_allows_qualifying_cuda_full(
+    total_memory_bytes, monkeypatch
+):
+    mock_cuda_device(monkeypatch, total_memory_bytes)
+
+    resolved = validate_training_device_and_budget("cuda", 300_000)
+
+    assert resolved == torch.device("cuda", 0)
+
+
+@pytest.mark.parametrize(
+    ("steps", "total_memory_bytes"),
+    [
+        (SMOKE_TRAINING_MAX_ENVIRONMENT_STEPS + 1, 8_000_000_000),
+        (300_000, FULL_TRAINING_MIN_CUDA_MEMORY_BYTES - 1),
+    ],
+)
+def test_validate_training_device_and_budget_rejects_underqualified_cuda_full(
+    steps, total_memory_bytes, monkeypatch
+):
+    mock_cuda_device(monkeypatch, total_memory_bytes)
+
+    with pytest.raises(ValueError, match="16 GB"):
+        validate_training_device_and_budget("cuda", steps)
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [1, SMOKE_TRAINING_MAX_ENVIRONMENT_STEPS],
+)
+def test_validate_training_device_and_budget_allows_small_cuda_smoke(
+    steps, monkeypatch
+):
+    mock_cuda_device(monkeypatch, 8_000_000_000)
+
+    resolved = validate_training_device_and_budget("cuda", steps)
+
+    assert resolved.type == "cuda"
+
+
+@pytest.mark.parametrize("steps", [0, -1, True, 1.5, "4"])
+def test_validate_training_device_and_budget_rejects_invalid_budgets(steps):
+    with pytest.raises(ValueError, match="environment steps"):
+        validate_training_device_and_budget("cpu", steps)
+
+
+def test_run_training_rejects_full_cpu_budget_before_creating_artifacts(tmp_path):
+    results_dir = tmp_path / "full_cpu_run"
+
+    with pytest.raises(ValueError, match="smoke"):
+        run_training(
+            tiny_training_config(
+                total_environment_steps=(
+                    SMOKE_TRAINING_MAX_ENVIRONMENT_STEPS + 1
+                )
+            ),
+            device="cpu",
+            results_dir=results_dir,
+            code_commit="test-commit",
+            network_config=tiny_network_config(),
+        )
+
+    assert not results_dir.exists()
+
+
+def test_run_training_rejects_full_mps_budget_before_creating_artifacts(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        torch.backends.mps, "is_available", lambda: True, raising=False
+    )
+    results_dir = tmp_path / "full_mps_run"
+
+    with pytest.raises(ValueError, match="smoke"):
+        run_training(
+            tiny_training_config(
+                total_environment_steps=(
+                    SMOKE_TRAINING_MAX_ENVIRONMENT_STEPS + 1
+                )
+            ),
+            device="mps",
+            results_dir=results_dir,
+            code_commit="test-commit",
+            network_config=tiny_network_config(),
+        )
+
+    assert not results_dir.exists()
+
+
+def test_run_training_rejects_underqualified_cuda_full_before_artifacts(
+    tmp_path, monkeypatch
+):
+    mock_cuda_device(monkeypatch, 8_000_000_000)
+    results_dir = tmp_path / "full_small_cuda_run"
+
+    with pytest.raises(ValueError, match="16 GB"):
+        run_training(
+            tiny_training_config(
+                total_environment_steps=(
+                    SMOKE_TRAINING_MAX_ENVIRONMENT_STEPS + 1
+                )
+            ),
+            device="cuda",
+            results_dir=results_dir,
+            code_commit="test-commit",
+            network_config=tiny_network_config(),
+        )
+
+    assert not results_dir.exists()
+
+
+def test_train_cli_defaults_to_cuda_device():
+    spec = importlib.util.spec_from_file_location(
+        "aeromarl_train_script", TRAIN_SCRIPT
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    parser = module.build_train_parser()
+
+    assert parser.get_default("device") == "cuda"
 
 
 def test_validation_rank_key_orders_detection_then_coverage_then_lower_efficiency():
@@ -410,6 +598,78 @@ def test_run_training_is_reproducible_for_the_same_seed(tmp_path):
     )
 
 
+def test_run_training_enables_deterministic_torch_settings(tmp_path):
+    run_tiny_training(tmp_path, name="deterministic_flags", seed=5)
+
+    assert torch.are_deterministic_algorithms_enabled()
+    assert torch.backends.cudnn.deterministic is True
+    assert torch.backends.cudnn.benchmark is False
+
+
+@pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="requires a CUDA GPU"
+)
+def test_run_training_cuda_is_reproducible_for_same_seed(tmp_path):
+    first = run_tiny_training(
+        tmp_path, name="cuda_first", device="cuda", seed=5
+    )
+    second = run_tiny_training(
+        tmp_path, name="cuda_second", device="cuda", seed=5
+    )
+
+    assert os.environ.get("CUBLAS_WORKSPACE_CONFIG") in {
+        ":4096:8",
+        ":16:8",
+    }
+
+    def update_signature(record):
+        return (
+            record.update,
+            record.environment_steps,
+            record.samples,
+            record.actor_loss,
+            record.value_loss,
+            record.entropy_bonus,
+            record.total_loss,
+            record.grad_norm,
+            record.mean_reward,
+            record.mean_return,
+            record.mean_value,
+        )
+
+    def validation_signature(record):
+        normalized_metrics = tuple(
+            None if math.isnan(value) else value
+            for value in metric_values(record)
+        )
+        return (
+            record.environment_steps,
+            record.seeds,
+            record.episode_count,
+            record.excluded_episode_count,
+            normalized_metrics,
+        )
+
+    assert [update_signature(r) for r in first.updates] == [
+        update_signature(r) for r in second.updates
+    ]
+    assert [validation_signature(r) for r in first.validations] == [
+        validation_signature(r) for r in second.validations
+    ]
+    assert validation_signature(first.best_validation) == (
+        validation_signature(second.best_validation)
+    )
+
+    loaded_first = load_checkpoint(first.checkpoint_path, device="cpu")
+    loaded_second = load_checkpoint(second.checkpoint_path, device="cpu")
+    for module in ("actor", "critic"):
+        first_state = getattr(loaded_first, module).state_dict()
+        second_state = getattr(loaded_second, module).state_dict()
+        assert first_state.keys() == second_state.keys()
+        for name in first_state:
+            assert torch.equal(first_state[name], second_state[name])
+
+
 def test_validation_cadence_and_start_precheck_use_validation_split_only(tmp_path):
     result = run_tiny_training(
         tmp_path,
@@ -634,6 +894,25 @@ def test_training_cli_fails_fast_when_requested_accelerator_unavailable(tmp_path
     )
 
     assert completed.returncode != 0
+    assert "CUDA" in completed.stderr
+    assert "Traceback" not in completed.stderr
+    assert not results_dir.exists()
+
+
+def test_training_cli_rejects_full_cpu_budget_without_creating_artifacts(tmp_path):
+    results_dir = tmp_path / "full_cpu_cli_results"
+
+    completed = run_train_cli(
+        "--preset",
+        "default",
+        "--device",
+        "cpu",
+        "--results-dir",
+        str(results_dir),
+    )
+
+    assert completed.returncode != 0
+    assert "smoke" in completed.stderr
     assert "CUDA" in completed.stderr
     assert "Traceback" not in completed.stderr
     assert not results_dir.exists()
