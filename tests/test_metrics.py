@@ -2,7 +2,6 @@ import numpy as np
 import pytest
 
 from aeromarl import (
-    AeroMARLEnv,
     Scenario,
     compute_episode_metrics,
     load_config,
@@ -10,23 +9,7 @@ from aeromarl import (
     summarize_episodes,
     summarize_metrics,
 )
-
-
-class ScenarioEnv(AeroMARLEnv):
-    """Environment that resets onto a fixed scenario for metrics tests."""
-
-    def __init__(self, config, scenario):
-        super().__init__(config)
-        self._scenario = scenario
-
-    def reset(self, seed=None, scenario=None):
-        return super().reset(
-            seed=seed, scenario=scenario if scenario is not None else self._scenario
-        )
-
-
-def open_map(size):
-    return np.zeros((size, size), dtype=bool)
+from support import ScenarioEnv, open_map
 
 
 def test_episode_detection_rate_and_exploration_coverage_from_recorded_result():

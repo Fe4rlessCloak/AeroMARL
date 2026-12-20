@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -22,6 +23,7 @@ _CONFIG_FIELDS = (
     "seed",
     "rewards",
 )
+_DIRECT_CONFIG_FIELDS = tuple(name for name in _CONFIG_FIELDS if name != "rewards")
 
 
 @dataclass(frozen=True)
@@ -32,6 +34,16 @@ class RewardWeights:
     new_coverage: float = 0.1
     step: float = -0.01
     collision: float = -0.5
+
+    def __post_init__(self) -> None:
+        for name in _REWARD_FIELDS:
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+            ):
+                raise ValueError(f"reward weight {name} must be a finite number")
 
 
 @dataclass(frozen=True)
@@ -50,8 +62,11 @@ class Config:
     def __post_init__(self) -> None:
         if self.size < 1:
             raise ValueError("size must be at least 1")
-        if not 0.0 <= self.wall_density < 1.0:
-            raise ValueError("wall_density must be in [0, 1)")
+        if (
+            not math.isfinite(self.wall_density)
+            or not 0.0 <= self.wall_density < 1.0
+        ):
+            raise ValueError("wall_density must be a finite number in [0, 1)")
         if self.drones < 1:
             raise ValueError("drones must be at least 1")
         if self.survivors < 0:
@@ -153,16 +168,7 @@ def config_from_args(args: argparse.Namespace) -> Config:
     """Build a Config from parsed CLI arguments."""
 
     overrides: dict[str, Any] = {
-        name: getattr(args, name, None)
-        for name in (
-            "size",
-            "wall_density",
-            "drones",
-            "survivors",
-            "sensor_radius",
-            "step_limit",
-            "seed",
-        )
+        name: getattr(args, name, None) for name in _DIRECT_CONFIG_FIELDS
     }
     reward_overrides = {
         "survivor": getattr(args, "survivor_reward", None),

@@ -2,16 +2,13 @@ import numpy as np
 import pytest
 
 from aeromarl import AeroMARLEnv, Scenario, load_config
+from support import open_map
 
 
 def make_env(**overrides):
     rewards = {"new_coverage": 0.0, "survivor": 0.0}
     rewards.update(overrides.pop("rewards", {}))
     return AeroMARLEnv(load_config(overrides={**overrides, "rewards": rewards}))
-
-
-def open_map(size):
-    return np.zeros((size, size), dtype=bool)
 
 
 def test_step_moves_drones_advances_clock_and_pays_step_cost():

@@ -1,23 +1,7 @@
 import numpy as np
 
-from aeromarl import AeroMARLEnv, EpisodeResult, Scenario, load_config, run_episode
-
-
-class ScenarioEnv(AeroMARLEnv):
-    """Environment that resets onto a fixed scenario for runner tests."""
-
-    def __init__(self, config, scenario):
-        super().__init__(config)
-        self._scenario = scenario
-
-    def reset(self, seed=None, scenario=None):
-        return super().reset(
-            seed=seed, scenario=scenario if scenario is not None else self._scenario
-        )
-
-
-def open_map(size):
-    return np.zeros((size, size), dtype=bool)
+from aeromarl import EpisodeResult, Scenario, load_config, run_episode
+from support import ScenarioEnv, open_map
 
 
 def test_run_episode_records_transitions_rewards_and_summary():
@@ -90,6 +74,43 @@ def test_run_episode_with_zero_survivors_returns_no_transitions():
     assert result.summary["total_survivors"] == 0
     assert result.summary["done"] is True
     assert result.initial_info["done"] is True
+
+
+def test_policy_in_place_mutation_does_not_corrupt_recorded_history():
+    scenario = Scenario(
+        map=open_map(5),
+        drone_starts=[(0, 0)],
+        survivor_cells=[(4, 4)],
+    )
+    config = load_config(overrides={"sensor_radius": 1, "step_limit": 2})
+
+    def stay_policy(observations):
+        return ["stay"] * len(observations)
+
+    def mutating_policy(observations):
+        count = len(observations)
+        for observation in observations:
+            observation["position"] = (-1, -1)
+            observation["sensor"][:] = 99
+            observation["memory"].fill(-99)
+            observation["injected"] = True
+        observations.append({"position": (9, 9), "sensor": np.full((1, 1), 99)})
+        observations.clear()
+        return ["stay"] * count
+
+    clean = run_episode(ScenarioEnv(config, scenario), stay_policy, seed=4)
+    mutated = run_episode(ScenarioEnv(config, scenario), mutating_policy, seed=4)
+
+    assert mutated == clean
+    assert mutated.initial_observations[0]["position"] == (0, 0)
+    assert mutated.initial_observations[0]["sensor"][1, 1] == 0
+    assert mutated.initial_observations[0]["memory"][4, 4] == -1
+    assert "injected" not in mutated.initial_observations[0]
+    for transition in mutated.transitions:
+        assert transition.observations[0]["sensor"][1, 1] == 0
+        assert transition.next_observations[0]["memory"][0, 0] == 0
+    assert mutated.initial_info["walls"].shape == (5, 5)
+    assert mutated.summary["walls"] is not mutated.final_info["walls"]
 
 
 def test_run_episode_stops_as_soon_as_the_done_flag_is_set():

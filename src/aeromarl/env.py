@@ -341,9 +341,10 @@ class AeroMARLEnv:
         # survivors there are none left to find, so it is done immediately.
         self.done = len(self.survivors) == 0
 
-        self._apply_sensing()
+        _, newly_found = self._apply_sensing()
         observations = [
-            self._observation(index) for index in range(len(self.drone_positions))
+            self._observation(index, newly_found)
+            for index in range(len(self.drone_positions))
         ]
         info = self._build_info(rewards=[0.0] * len(self.drone_positions))
         return observations, info
@@ -442,7 +443,7 @@ class AeroMARLEnv:
             self.config.rewards.step
             + self.config.rewards.collision * step_collisions
             + self.config.rewards.new_coverage * newly_covered
-            + self.config.rewards.survivor * newly_found
+            + self.config.rewards.survivor * len(newly_found)
         )
         rewards = [reward] * len(self.drone_positions)
         self.done = (
@@ -450,12 +451,13 @@ class AeroMARLEnv:
             or len(self.found_survivors) >= len(self.survivors)
         )
         observations = [
-            self._observation(index) for index in range(len(self.drone_positions))
+            self._observation(index, newly_found)
+            for index in range(len(self.drone_positions))
         ]
         info = self._build_info(rewards)
         return observations, rewards, self.done, info
 
-    def _apply_sensing(self) -> tuple[int, int]:
+    def _apply_sensing(self) -> tuple[int, set[Cell]]:
         newly_covered = 0
         newly_found: set[Cell] = set()
         for index, position in enumerate(self.drone_positions):
@@ -477,9 +479,11 @@ class AeroMARLEnv:
                     ):
                         newly_found.add((row, col))
         self.found_survivors.update(newly_found)
-        return newly_covered, len(newly_found)
+        return newly_covered, newly_found
 
-    def _observation(self, index: int) -> dict[str, Any]:
+    def _observation(
+        self, index: int, newly_found: set[Cell] | frozenset[Cell] = frozenset()
+    ) -> dict[str, Any]:
         position = self.drone_positions[index]
         row, col = position
         top, bottom, left, right = _sensor_bounds(
@@ -496,7 +500,8 @@ class AeroMARLEnv:
                 and left <= other_col < right
             ):
                 sensor[other_row - top, other_col - left] = CELL_DRONE
-        for survivor_row, survivor_col in self.survivors - self.found_survivors:
+        visible_survivors = (self.survivors - self.found_survivors) | newly_found
+        for survivor_row, survivor_col in visible_survivors:
             if top <= survivor_row < bottom and left <= survivor_col < right:
                 sensor[survivor_row - top, survivor_col - left] = CELL_SURVIVOR
 

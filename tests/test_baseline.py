@@ -9,19 +9,7 @@ from aeromarl import (
     load_config,
     run_episode,
 )
-
-
-class ScenarioEnv(AeroMARLEnv):
-    """Environment that resets onto a fixed scenario for runner tests."""
-
-    def __init__(self, config, scenario):
-        super().__init__(config)
-        self._scenario = scenario
-
-    def reset(self, seed=None, scenario=None):
-        return super().reset(
-            seed=seed, scenario=scenario if scenario is not None else self._scenario
-        )
+from support import ScenarioEnv
 
 
 def make_env(**overrides):
