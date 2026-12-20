@@ -66,6 +66,32 @@ def test_run_episode_records_transitions_rewards_and_summary():
     assert result.final_info["collisions"] == 0
 
 
+def test_run_episode_with_zero_survivors_returns_no_transitions():
+    scenario = Scenario(
+        map=open_map(4),
+        drone_starts=[(0, 0), (3, 3)],
+        survivor_cells=[],
+    )
+    env = ScenarioEnv(
+        load_config(overrides={"sensor_radius": 1, "step_limit": 5}), scenario
+    )
+    calls = []
+
+    def policy(observations):
+        calls.append(observations)
+        return ["stay"] * len(observations)
+
+    result = run_episode(env, policy, seed=3)
+
+    assert calls == []
+    assert result.transitions == []
+    assert result.steps == 0
+    assert result.total_rewards == [0.0, 0.0]
+    assert result.summary["total_survivors"] == 0
+    assert result.summary["done"] is True
+    assert result.initial_info["done"] is True
+
+
 def test_run_episode_stops_as_soon_as_the_done_flag_is_set():
     scenario = Scenario(
         map=open_map(4),

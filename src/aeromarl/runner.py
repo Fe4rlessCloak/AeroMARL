@@ -53,7 +53,12 @@ class Transition:
 
 @dataclass(frozen=True)
 class EpisodeResult:
-    """Recorded result of a complete episode."""
+    """Recorded result of a complete episode.
+
+    ``summary`` mirrors ``final_info`` plus ``total_rewards``; it is kept as a
+    compatibility convenience because metrics and tests read it directly.
+    ``rewards`` is a compatibility alias for ``total_rewards``.
+    """
 
     seed: int
     initial_observations: list[dict[str, Any]]
@@ -65,7 +70,7 @@ class EpisodeResult:
 
     @property
     def rewards(self) -> list[float]:
-        """Per-drone team reward summed over the episode."""
+        """Compatibility alias for :attr:`total_rewards`."""
 
         return self.total_rewards
 

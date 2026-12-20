@@ -1,3 +1,4 @@
+import json
 import os
 import runpy
 import subprocess
@@ -69,6 +70,50 @@ def test_demo_runs_small_scenario_writes_gif_and_prints_five_metrics(tmp_path: P
     assert "step limit 4" in completed.stdout
     assert str(output_path) in completed.stdout
 
+    metrics_path = output_path.with_suffix(".json")
+    assert metrics_path.exists()
+    assert str(metrics_path) in completed.stdout
+    data = json.loads(metrics_path.read_text())
+    assert data["seed"] == 5
+    assert data["settings"]["size"] == 8
+    assert data["settings"]["wall_density"] == 0.0
+    assert data["settings"]["drones"] == 2
+    assert data["settings"]["survivors"] == 1
+    assert data["settings"]["sensor_radius"] == 1
+    assert data["settings"]["step_limit"] == 4
+    assert data["outcome"]["steps"] <= 4
+    assert data["outcome"]["done"] is True
+    metrics = data["metrics"]
+    assert set(metrics) == {
+        "survivor_detection_rate",
+        "exploration_coverage",
+        "mission_efficiency",
+        "redundant_exploration",
+        "collision_frequency",
+    }
+    assert 0.0 <= metrics["survivor_detection_rate"] <= 1.0
+    assert 0.0 <= metrics["exploration_coverage"] <= 1.0
+    assert metrics["mission_efficiency"] is None or metrics["mission_efficiency"] >= 0
+    assert metrics["redundant_exploration"] >= 0.0
+    assert metrics["collision_frequency"] >= 0
+    # The printed lines agree with the persisted metrics.
+    assert (
+        f"Survivor detection rate: {metrics['survivor_detection_rate']:.3f}"
+        in completed.stdout
+    )
+    assert (
+        f"Exploration coverage: {metrics['exploration_coverage']:.3f}"
+        in completed.stdout
+    )
+    assert (
+        f"Redundant exploration: {metrics['redundant_exploration']:.3f}"
+        in completed.stdout
+    )
+    assert (
+        f"Collision frequency: {float(metrics['collision_frequency']):.3f}"
+        in completed.stdout
+    )
+
 
 def test_demo_uses_default_seed_when_unspecified(tmp_path: Path):
     output_path = tmp_path / "demo_default_seed.gif"
@@ -94,6 +139,9 @@ def test_demo_uses_default_seed_when_unspecified(tmp_path: Path):
     assert "seed 0" in completed.stdout
     assert output_path.exists()
     assert output_path.stat().st_size > 0
+    metrics_path = output_path.with_suffix(".json")
+    assert metrics_path.exists()
+    assert json.loads(metrics_path.read_text())["seed"] == 0
 
 
 def test_demo_cli_overrides_yaml_config(tmp_path: Path):

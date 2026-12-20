@@ -184,25 +184,81 @@ def test_baseline_calls_through_runner_follow_frontier_and_stay_without_one():
     assert frontier_result.actions == [["up"]]
     assert frontier_result.transitions[0].next_observations[0]["position"] == (1, 2)
 
+    # The drone is sealed in a known 1x1 room with no frontier, while the
+    # survivor waits in another part of the map: the baseline stays each step.
+    known_map = np.zeros((4, 4), dtype=bool)
+    known_map[0, 1] = True
+    known_map[1, 0] = True
+    known_map[1, 1] = True
     known_scenario = Scenario(
-        map=np.zeros((3, 3), dtype=bool),
-        drone_starts=[(1, 1)],
-        survivor_cells=[],
+        map=known_map,
+        drone_starts=[(0, 0)],
+        survivor_cells=[(3, 3)],
     )
     known_env = ScenarioEnv(
         load_config(
             overrides={
                 "drones": 1,
-                "survivors": 0,
-                "sensor_radius": 5,
-                "step_limit": 5,
+                "survivors": 1,
+                "sensor_radius": 1,
+                "step_limit": 2,
             }
         ),
         known_scenario,
     )
     known_result = run_episode(known_env, BaselineExplorer(), seed=0)
-    assert known_result.actions == [["stay"]]
-    assert known_result.transitions[0].next_observations[0]["position"] == (1, 1)
+    assert known_result.actions == [["stay"], ["stay"]]
+    assert all(
+        transition.next_observations[0]["position"] == (0, 0)
+        for transition in known_result.transitions
+    )
+
+
+def test_baseline_stays_when_only_frontier_is_its_current_cell():
+    memory = np.full((3, 3), WALL, dtype=np.int8)
+    memory[1, 1] = OPEN  # its unknown neighbours make (1, 1) a frontier
+    baseline = BaselineExplorer()
+
+    assert baseline([observation((1, 1), memory)]) == ["stay"]
+
+    # With a 1x1 sensor (radius 0) the drone only ever knows its current cell,
+    # so that cell is the only frontier and there is no first step to take.
+    scenario = Scenario(
+        map=np.zeros((3, 3), dtype=bool),
+        drone_starts=[(0, 0)],
+        survivor_cells=[(2, 2)],
+    )
+    env = ScenarioEnv(
+        load_config(overrides={"sensor_radius": 0, "step_limit": 1}), scenario
+    )
+    result = run_episode(env, baseline, seed=0)
+    assert result.actions == [["stay"]]
+
+
+def test_baseline_episode_with_zero_survivors_ends_at_reset():
+    zero_survivor_scenario = Scenario(
+        map=np.zeros((4, 4), dtype=bool),
+        drone_starts=[(0, 0)],
+        survivor_cells=[],
+    )
+    env = ScenarioEnv(
+        load_config(
+            overrides={
+                "drones": 1,
+                "survivors": 0,
+                "sensor_radius": 1,
+                "step_limit": 5,
+            }
+        ),
+        zero_survivor_scenario,
+    )
+
+    result = run_episode(env, BaselineExplorer(), seed=0)
+
+    assert result.transitions == []
+    assert result.steps == 0
+    assert result.done is True
+    assert result.total_rewards == [0.0]
 
 
 def test_baseline_stays_after_a_collision_and_replans_from_its_position_next_step():

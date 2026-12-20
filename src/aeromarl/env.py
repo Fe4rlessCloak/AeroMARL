@@ -45,14 +45,24 @@ class Scenario:
     survivor_cells: Sequence[Cell]
 
 
+def _sensor_bounds(
+    position: Cell, radius: int, size: int
+) -> tuple[int, int, int, int]:
+    """Clipped ``(top, bottom, left, right)`` bounds of a sensor window."""
+
+    row, col = position
+    return (
+        max(0, row - radius),
+        min(size, row + radius + 1),
+        max(0, col - radius),
+        min(size, col + radius + 1),
+    )
+
+
 def sensor_window_cells(position: Cell, radius: int, size: int) -> list[Cell]:
     """Cells inside the clipped square sensor window centered on position."""
 
-    row, col = position
-    top = max(0, row - radius)
-    bottom = min(size, row + radius + 1)
-    left = max(0, col - radius)
-    right = min(size, col + radius + 1)
+    top, bottom, left, right = _sensor_bounds(position, radius, size)
     return [(r, c) for r in range(top, bottom) for c in range(left, right)]
 
 
@@ -145,9 +155,7 @@ def _place_agents(
     return None
 
 
-def _generate_world(
-    rng: np.random.Generator, config: Config
-) -> tuple[np.ndarray, list[Cell], list[Cell]]:
+def _generate_world(rng: np.random.Generator, config: Config) -> Scenario:
     size = config.size
     target_walls = round(config.wall_density * size * size)
     for _ in range(_MAX_GENERATION_ATTEMPTS):
@@ -160,7 +168,11 @@ def _generate_world(
         if placement is None:
             continue
         drone_starts, survivor_cells = placement
-        return walls, drone_starts, survivor_cells
+        return Scenario(
+            map=walls,
+            drone_starts=drone_starts,
+            survivor_cells=survivor_cells,
+        )
     raise ValueError(
         "could not generate a connected map with valid drone and survivor "
         "placement for the configured settings"
@@ -187,7 +199,7 @@ def _parse_cell(cell: Any, size: int, label: str) -> Cell:
 
 def _validate_scenario(
     scenario: Scenario | Mapping[str, Any], sensor_radius: int
-) -> tuple[np.ndarray, list[Cell], list[Cell]]:
+) -> Scenario:
     if isinstance(scenario, Scenario):
         raw_map = scenario.map
         raw_drone_starts = scenario.drone_starts
@@ -255,7 +267,11 @@ def _validate_scenario(
                 f"survivor cell {position} is inside a drone's starting sensor window"
             )
 
-    return walls, drone_starts, survivor_cells
+    return Scenario(
+        map=walls,
+        drone_starts=drone_starts,
+        survivor_cells=survivor_cells,
+    )
 
 
 class AeroMARLEnv:
@@ -288,30 +304,28 @@ class AeroMARLEnv:
         seed: int | None = None,
         scenario: Scenario | Mapping[str, Any] | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        """Build the world and return starting observations and an info summary."""
+        """Build the world and return starting observations and an info summary.
+
+        With no survivors the episode is already done at reset (``done`` is
+        True and no reward is paid).
+        """
 
         resolved_seed = self.config.seed if seed is None else int(seed)
         if scenario is not None:
-            walls, drone_starts, survivor_cells = _validate_scenario(
-                scenario, self.sensor_radius
-            )
-            self.size = walls.shape[0]
-            self.walls = walls
-            self.drone_positions = drone_starts
-            self.survivors = set(survivor_cells)
-            self.seed = resolved_seed
+            layout = _validate_scenario(scenario, self.sensor_radius)
         else:
             if resolved_seed is None:
                 raise ValueError(
                     "a seed is required when no explicit scenario is given"
                 )
             rng = np.random.default_rng(resolved_seed)
-            walls, drone_starts, survivor_cells = _generate_world(rng, self.config)
-            self.size = self.config.size
-            self.walls = walls
-            self.drone_positions = drone_starts
-            self.survivors = set(survivor_cells)
-            self.seed = resolved_seed
+            layout = _generate_world(rng, self.config)
+
+        self.size = layout.map.shape[0]
+        self.walls = layout.map
+        self.drone_positions = list(layout.drone_starts)
+        self.survivors = set(layout.survivor_cells)
+        self.seed = resolved_seed
 
         self.found_survivors = set()
         self.covered = np.zeros((self.size, self.size), dtype=bool)
@@ -323,7 +337,9 @@ class AeroMARLEnv:
         self.steps = 0
         self.collisions = 0
         self.drone_collisions = [0] * len(self.drone_positions)
-        self.done = False
+        # An episode ends when all survivors have been found; with no
+        # survivors there are none left to find, so it is done immediately.
+        self.done = len(self.survivors) == 0
 
         self._apply_sensing()
         observations = [
@@ -464,12 +480,11 @@ class AeroMARLEnv:
         return newly_covered, len(newly_found)
 
     def _observation(self, index: int) -> dict[str, Any]:
-        row, col = self.drone_positions[index]
-        radius = self.sensor_radius
-        top = max(0, row - radius)
-        bottom = min(self.size, row + radius + 1)
-        left = max(0, col - radius)
-        right = min(self.size, col + radius + 1)
+        position = self.drone_positions[index]
+        row, col = position
+        top, bottom, left, right = _sensor_bounds(
+            position, self.sensor_radius, self.size
+        )
 
         sensor = np.where(
             self.walls[top:bottom, left:right], CELL_WALL, CELL_OPEN

@@ -210,6 +210,36 @@ def test_multi_episode_summary_returns_mean_and_std_with_excluded_count():
     assert summarize_episodes([complete, incomplete]) == summary
 
 
+def test_survivor_found_on_last_allowed_step_is_a_complete_episode():
+    scenario = Scenario(
+        map=open_map(3),
+        drone_starts=[(0, 0)],
+        survivor_cells=[(0, 2)],
+    )
+    env = ScenarioEnv(
+        load_config(overrides={"sensor_radius": 0, "step_limit": 2}), scenario
+    )
+
+    complete = run_episode(env, lambda observations: ["right"], seed=11)
+    incomplete = run_episode(env, lambda observations: ["stay"], seed=11)
+
+    assert complete.steps == complete.summary["steps"] == 2
+    assert complete.done is True
+    assert complete.summary["found_count"] == 1
+    complete_metrics = compute_episode_metrics(complete)
+    assert complete_metrics.mission_efficiency == 2
+    assert compute_episode_metrics(incomplete).mission_efficiency is None
+
+    summary = summarize_episodes([complete, incomplete])
+
+    # Finding the last survivor on the step limit still completes the mission;
+    # only episodes ending without all survivors found are excluded.
+    assert summary.excluded_episode_count == 1
+    assert summary.mission_efficiency.mean == pytest.approx(2.0)
+    assert summary.mission_efficiency.std == pytest.approx(0.0)
+    assert summary.survivor_detection_rate.mean == pytest.approx(0.5)
+
+
 def test_mission_efficiency_summary_averages_multiple_complete_episodes():
     config = load_config(overrides={"sensor_radius": 0, "step_limit": 3})
     one_step_env = ScenarioEnv(

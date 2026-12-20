@@ -22,8 +22,13 @@ class EpisodeMetrics:
 
     ``mission_efficiency`` is the number of steps until all survivors were
     found, or ``None`` when the episode ended without finding every survivor.
-    ``collision_frequency`` is the number of collisions in the episode
-    (collisions per episode).
+    An episode is complete whenever all survivors were found, even if the
+    final survivor was found on the last allowed step (step == step_limit);
+    only episodes ending without all survivors found are excluded.
+
+    ``collision_frequency`` is the collision count for this one episode
+    (collisions per episode). Its mean across episodes is the collision
+    frequency per episode reported in :class:`MetricsSummary`.
     """
 
     survivor_detection_rate: float
@@ -45,8 +50,11 @@ class MetricSummary:
 class MetricsSummary:
     """Mean and standard deviation of every metric across a set of episodes.
 
-    ``excluded_episode_count`` is the number of episodes that did not find all
-    survivors and were therefore excluded from the mission-efficiency summary.
+    ``excluded_episode_count`` is the number of episodes that ended without
+    finding all survivors and were therefore excluded from the
+    mission-efficiency summary; it is reported alongside the
+    ``survivor_detection_rate`` summary, as required by the spec. Episodes
+    complete whenever all survivors are found, including on the step limit.
     When no episode completed the mission, mission efficiency is ``nan``.
     """
 
@@ -68,8 +76,15 @@ def _summarize_values(values: Sequence[float]) -> MetricSummary:
 
 
 def compute_episode_metrics(result: EpisodeResult) -> EpisodeMetrics:
-    """Compute the five per-episode metrics from a recorded episode result."""
+    """Compute the five per-episode metrics from a recorded episode result.
 
+    Mission efficiency is included for any episode in which all survivors were
+    found, even when the final survivor was found on the step limit. Episodes
+    ending with survivors still unfound are excluded (``None``).
+    """
+
+    # ``EpisodeResult.summary`` mirrors final_info plus total_rewards and is
+    # kept for backward compatibility with metrics and tests.
     summary = result.summary
     total_survivors = int(summary["total_survivors"])
     found_count = int(summary["found_count"])

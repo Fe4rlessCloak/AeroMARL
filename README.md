@@ -9,7 +9,7 @@ Cooperative drone swarm search and rescue simulation: a configurable, seeded 2D 
 - **Episode runner** (`src/aeromarl/runner.py`): records transitions, per-drone team rewards, and a final summary for an episode.
 - **Proposal metrics** (`src/aeromarl/metrics.py`): survivor detection rate, exploration coverage, mission efficiency, redundant exploration, and collision frequency per episode, summarised as mean ± standard deviation over multiple episodes.
 - **Headless GIF playback** (`src/aeromarl/render.py`): renders a recorded episode without an interactive window, showing walls, open cells, covered-cell highlights, distinct drone colours with optional trails, faint unfound survivors, clearly marked found survivors, a legend, and a step counter.
-- **One-command demo** (`scripts/run_demo.py`): runs a seeded baseline episode with the YAML defaults and optional CLI overrides, prints the five metrics, and writes a playback GIF under `results/`.
+- **One-command demo** (`scripts/run_demo.py`): runs a seeded baseline episode with the YAML defaults and optional CLI overrides, prints the five metrics, and writes a playback GIF plus a metrics JSON file under `results/`.
 - **Automated tests** (`tests/`): pytest coverage of map generation, placement, sensing, collisions, coverage and rewards, episode end, baseline exploration, metrics, configuration overrides, rendering, and the demo path.
 
 ## Setup with uv
@@ -28,7 +28,7 @@ This creates the local `.venv` and installs the locked Part 1 dependencies (`num
 uv run python scripts/run_demo.py
 ```
 
-The demo runs a seeded baseline episode with the defaults from `configs/default.yaml` (seed `0` when no seed is configured), prints the five metrics, and writes `results/playback_seed_<seed>.gif`:
+The demo runs a seeded baseline episode with the defaults from `configs/default.yaml` (seed `0` when no seed is configured), prints the five metrics, and writes `results/playback_seed_<seed>.gif` and a matching `results/playback_seed_<seed>.json` (containing the settings, seed, episode outcome, and five metrics):
 
 ```
 AeroMARL baseline demo: seed 0, 16x16 map, 3 drones, 3 survivors, sensor radius 3, step limit 200
@@ -40,6 +40,7 @@ Mission efficiency: ...
 Redundant exploration: ...
 Collision frequency: ...
 Playback GIF: .../results/playback_seed_0.gif
+Metrics JSON: .../results/playback_seed_0.json
 ```
 
 Any setting can be overridden on the command line, for example:
@@ -50,7 +51,7 @@ uv run python scripts/run_demo.py --drones 4 --survivors 5 --output results/cust
 uv run python scripts/run_demo.py --config path/to/custom.yaml --seed 3 --fps 2
 ```
 
-`--output` (or `--out`) chooses the GIF path; by default it is `results/playback_seed_<seed>.gif`. Generated files under `results/` are git-ignored.
+`--output` (or `--out`) chooses the GIF path; by default it is `results/playback_seed_<seed>.gif`. The metrics JSON is written alongside it with the same stem and a `.json` suffix (for example `results/playback_seed_<seed>.json`). Generated files under `results/` are git-ignored.
 
 ## Run the tests
 
@@ -82,7 +83,7 @@ Playback options for the demo: `--output` / `--out` (GIF path) and `--fps` (fram
 
 ```
 configs/default.yaml      Default episode settings
-scripts/run_demo.py       Seeded baseline demo (metrics + GIF)
+scripts/run_demo.py       Seeded baseline demo (metrics + GIF + JSON)
 src/aeromarl/config.py    Settings, YAML loading, CLI overrides
 src/aeromarl/env.py       World generation, rules, sensing, observations
 src/aeromarl/baseline.py  Non-learning frontier explorer
@@ -90,7 +91,7 @@ src/aeromarl/runner.py    Episode runner and recorded results
 src/aeromarl/metrics.py   Proposal metrics and multi-episode summaries
 src/aeromarl/render.py    Headless animated GIF playback
 tests/                    Pytest suite
-results/                  Generated GIFs (git-ignored)
+results/                  Generated GIFs and metrics outputs (git-ignored)
 docs/                     Spec, ADR, and agent conventions
 ```
 
