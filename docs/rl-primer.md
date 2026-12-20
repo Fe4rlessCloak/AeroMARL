@@ -43,7 +43,7 @@ The method uses **centralized training with decentralized execution (CTDE)**:
 - **During training, the critic is centralized.** It receives a global view of the episode: true wall/open map channels, team-covered cells, all drone positions, all survivor locations split into unfound/found, and step progress. It outputs one scalar value `V(global_state)` estimating the team's future return from that state. This gives the critic enough information to judge whether a team state is promising.
 - **During execution, only the actor is used.** Validation, held-out test evaluation, and playback run each drone's actor on its local observation only. The critic and global state are training-only aids and never enter the actor, so deployment remains decentralized and respects the same local sensing limits as the baseline explorer.
 
-Why a **single shared scalar value** rather than one value per drone? Every drone receives the identical team reward, and success is a team property (finding survivors, covering cells). A single centralized value estimates the value of the team state, and one advantage sequence is shared by all drones' actions at that timestep. Actor log-probabilities and entropies remain separate per drone because each drone samples its own action.
+Why a **single shared scalar value** rather than one value per drone? Every drone receives the identical team reward, and success is a team property (finding survivors, covering cells). A single centralized value estimates the value of the team state, and one advantage sequence is shared by all drones' actions at that timestep. Actor log-probabilities remain separate per drone because each drone samples its own action; entropies are likewise per-drone quantities, but in this implementation they are recomputed for the stored actions during the PPO update rather than stored from rollout sampling (see Section 5).
 
 ## 4. From rewards to learning signal: returns, discounting, and GAE
 
@@ -87,12 +87,13 @@ AeroMARL episodes can end in two different ways, and the distinction matters for
 
 **Proximal Policy Optimization (PPO)** is an actor-critic algorithm that takes rollouts of experience from the current policy and updates the actor and critic in small, controlled steps. The core idea is to avoid changing the policy too abruptly, which can destroy useful behaviour.
 
-During rollouts, the policy samples actions **stochastically** from its softmax action distribution. For each drone action we record:
+During rollouts, the policy samples actions **stochastically** from its softmax action distribution. The training loop (not the adapter) collects the following rollout quantities:
 
-- the sampled action,
-- its log-probability under the old policy,
-- the policy entropy (a measure of how spread out the action distribution is),
-- the critic value at the state and at the next state.
+- the sampled action per drone,
+- its log-probability under the old (rollout) policy, per drone,
+- the critic value at the state and at the next state (one shared value per environment timestep).
+
+Entropy — a measure of how spread out the action distribution is — is **not stored from rollout sampling**. The sampler computes entropies internally, but the training loop does not store those rollout entropies; for the update it stores the sampled actions and old log-probabilities instead. During each PPO minibatch update, the code re-evaluates the stored actions under the *current* policy (`action_log_probs_and_entropies` in `policy.py`) and recomputes fresh log-probabilities and entropies from the new actor logits; the entropy bonus in the loss (and the entropy logged to `updates.csv`) comes from that recomputation.
 
 For each update, PPO computes the **probability ratio** between the new policy and the old policy:
 
@@ -122,7 +123,7 @@ Our implementation of clipped surrogate loss, value loss, entropy bonus, and the
 
 ### How parameter sharing interacts with PPO
 
-At each timestep, all drones in an environment share the same team reward and therefore the same GAE advantage `A_t`. The actor produces one log-probability and one entropy per drone action. The clipped surrogate loss averages over all drone actions in the minibatch, using the broadcast shared advantage for each drone action. This matches the fact that the task is cooperative and the reward is team-level: if the team finds a survivor, every drone's action that step receives the same credit signal. The critic is trained once per environment timestep against the shared return.
+At each timestep, all drones in an environment share the same team reward and therefore the same GAE advantage `A_t`. When the stored actions are re-evaluated in a PPO minibatch, the actor produces one (recomputed) log-probability and one (recomputed) entropy per drone action. The clipped surrogate loss averages over all drone actions in the minibatch, using the broadcast shared advantage for each drone action. This matches the fact that the task is cooperative and the reward is team-level: if the team finds a survivor, every drone's action that step receives the same credit signal. The critic is trained once per environment timestep against the shared return.
 
 Because all drones share actor parameters, one optimizer updates the same network from every drone's actions. The actor output has five logits per drone and no action mask: colliding or blocked moves remain in the action space so the policy can learn to avoid them through the collision penalty.
 
@@ -132,10 +133,10 @@ Imagine a 16×16 `default` episode with three drones and three survivors:
 
 1. **Reset**: each drone gets its starting sensor snapshot and updates its own private memory. The training adapter encodes each drone's local observation separately and encodes the global state once for the critic.
 2. **Rollout step**: the actor outputs logits for each drone. Training samples actions stochastically. Suppose drone 1 moves toward an open cell, drone 2 stays, and drone 3 tries to move into a wall. The environment applies the simultaneous rules. Drone 3's move is cancelled and counts as a collision; the team reward for this step includes the step cost and collision penalty (and any newly covered cells).
-3. **Record**: the adapter stores actor tensors, critic tensors, sampled action indices, old log-probabilities, rewards, and terminated/truncated flags. Values are computed from the critic before and after the step.
+3. **Record**: the adapter does not store rollout data itself. On reset/step it *returns* a batch: batched encoded actor tensors (one local encoding per drone) and critic tensors, plus reward, done, terminated, and truncated tensors (and the raw observations/infos). The training loop collects those returned batches together with the sampled action indices, old log-probabilities, and critic values computed before and after the step, and stacks them into the rollout used for the update.
 4. **Episode end**: if all survivors are found, the episode terminates. If the step limit is reached first, it truncates and the critic value at the next state is retained for bootstrapping. Finished environments are reset with fresh training-split seeds while other environments continue.
 5. **GAE**: after 64 rollout steps, `compute_gae` works backward over time to produce one shared advantage per environment timestep and return targets.
-6. **PPO update**: the actor and critic are updated for four epochs over shuffled minibatches. Entropy is logged; the actor and critic losses and gradient norms are written to `updates.csv`.
+6. **PPO update**: the actor and critic are updated for four epochs over shuffled minibatches, recomputing log-probabilities and entropies for the stored actions under the current policy. The resulting (recomputed) entropy bonus, together with the actor and critic losses and gradient norms, is logged to `updates.csv`.
 7. **Validation**: every 20,000 environment steps, the greedy deterministic actor (argmax action, no sampling) is evaluated on 30 validation-split scenarios (seeds 5000–5029). No test scenario is used.
 
 A survivor reward of +10 is much larger than the per-step cost (−0.01) and coverage reward (+0.1), which shapes what the policy learns: finding survivors matters most, coverage helps, and collisions and wasted steps are penalized. However, the policy is never told the reward formula; it only receives scalar rewards from the simulator.

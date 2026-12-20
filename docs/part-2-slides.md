@@ -74,7 +74,7 @@ Slide-by-slide presentation content with bullets and speaker notes, based on the
 
 - Actor: shared CNN encoders — memory (two stride-2 conv layers) and sensor (two stride-1 conv layers) + position + progress → MLP `64 → 64 → 5` logits per drone
 - Critic: CNN over 6-channel global grid + progress → MLP `64 → 64 → 1` scalar value
-- Training: stochastic per-drone actions, log-probabilities, entropies; one shared advantage broadcast to all drones
+- Training: sampled per-drone actions and old log-probabilities are stored for the rollout; entropies are recomputed from the current policy during PPO updates; one shared advantage broadcast to all drones
 - Validation/eval/playback: deterministic argmax actions
 - Checkpoints store weights + architecture + environment/training config + preset + seed + code commit + device + steps + wall clock
 - Loading validates compatibility and fails clearly on mismatch; device transfer at load time
@@ -169,7 +169,7 @@ Recorded host: RTX 4060 Ti 16 GB (15.6 GiB), `torch 2.16.0+cu132`, CUDA 13.2.
 - `hard_large` seeds 0/1 selected checkpoints completed **zero** validation missions
 - Some early checks show zero collisions + flat coverage → passive low-collision local phase
 
-**Speaker notes:** The validation curves are in `results/train_<preset>_seed_<seed>/learning_curves.png`. Because validation uses only 30 scenarios and selection picks the best of 16 checks, selected validation numbers are noisy and sometimes optimistic. The held-out test results confirm that for the hard presets.
+**Speaker notes:** The validation curves are in each run directory, for example `results/train_default_seed_0/learning_curves.png`. Because validation uses only 30 scenarios and selection picks the best of 16 checks, selected validation numbers are noisy and sometimes optimistic. The held-out test results confirm that for the hard presets.
 
 ---
 
@@ -185,7 +185,7 @@ Recorded host: RTX 4060 Ti 16 GB (15.6 GiB), `torch 2.16.0+cu132`, CUDA 13.2.
 | Learned seed 2 | 29/100 | 0.863 ± 0.236 | 0.807 ± 0.120 | 20.83 ± 13.24 | 0.925 ± 0.065 | 45.45 ± 110.54 |
 | Learned seed aggregate | 135/300 | 0.784 ± 0.056 | 0.799 ± 0.007 | 20.88 ± 0.38 | 0.941 ± 0.011 | 44.72 ± 9.24 |
 
-- Closest preset to parity: aggregate coverage matches baseline; lower collisions
+- Closest preset to parity: aggregate coverage matches baseline (0.799 vs 0.797, approximate parity/slightly higher learned); lower collisions
 - Detection slightly lower overall; seed 2 beats baseline (0.863) while seeds 0/1 trail
 - Fewer completed missions (165/300 vs baseline 68/100); efficiency is conditional on completions
 
@@ -242,7 +242,7 @@ Recorded host: RTX 4060 Ti 16 GB (15.6 GiB), `torch 2.16.0+cu132`, CUDA 13.2.
 **Successes**
 
 - `default` seed 2: 0.863 detection, 0.807 coverage, 71 completions, 1 zero-found episode
-- Learned policy avoids collisions consistently (44.7–67.8 average collisions vs 175.5–283.0 baseline)
+- Learned policy avoids collisions consistently (41.1–67.8 aggregate mean collisions per episode vs 175.5–283.0 baseline)
 - Some hard-preset completions: `hard_medium` seed 10058 (seeds 1/2 find 5/5 in 13 steps vs baseline 3/5); `hard_large` seed 10048 (seed 2 completes in 68 steps, 3 collisions) and 10074 (67 steps)
 - `default` seed 10003: baseline 2/3; all learned seeds 3/3 in 13–23 steps
 
@@ -258,7 +258,7 @@ Recorded host: RTX 4060 Ti 16 GB (15.6 GiB), `torch 2.16.0+cu132`, CUDA 13.2.
 
 ## Slide 14 — Limitations and threats to validity
 
-- **Core result is negative:** learned policies trail baseline on held-out detection/coverage, especially hard presets; no claim of beating the baseline
+- **Core result is negative:** learned policies trail baseline on held-out detection (all presets) and on coverage on the hard presets (`default` coverage is approximate parity, 0.799 vs 0.797); no claim of beating the baseline
 - **Only 3 training seeds:** coarse variability estimate; seed spread can be large (`default` detection 0.743–0.863)
 - **Validation selection noise:** 30 scenarios × 16 checks; early spikes selected (e.g., `hard_medium` seed 0, `hard_large` seed 0); validation metrics optimistic
 - **Mission efficiency conditional:** only completed missions included; excluded counts differ hugely across methods; `hard_large` seed 0 is `n/a`, aggregate uses 2 finite seeds (3 completed episodes total across 300)
@@ -276,14 +276,14 @@ Recorded host: RTX 4060 Ti 16 GB (15.6 GiB), `torch 2.16.0+cu132`, CUDA 13.2.
 
 - Built a complete, reproducible MAPPO-style PPO pipeline on the unchanged simulator: encoding, actor/critic, GAE/PPO, checkpoints, validation selection, held-out comparison, learned playback
 - Training objective improves (reward/return up, entropy down, value loss down), and learned policies cut collisions strongly
-- Learned policies still trail the frontier baseline on held-out survivor detection and coverage; hard presets expose under-exploration and noisy checkpoint selection
+- Learned policies still trail the frontier baseline on held-out survivor detection overall and on coverage on the hard presets (`default` coverage is approximate parity); hard presets expose under-exploration and noisy checkpoint selection
 - Honest conclusion: Part 2 delivers the full learning/evaluation infrastructure, and the recorded evidence shows the learned policy is not yet competitive with the baseline
 
 **Reproduce**
 
 - `uv sync && uv run pytest`
 - Benchmark: `uv run python scripts/benchmark_training.py --device cuda --results-dir results`
-- Train (CUDA): `scripts/train.py --config configs/training_default.yaml --preset <preset> --seed <0|1|2> --device cuda`
+- Train (CUDA): `uv run python scripts/train.py --config configs/training_default.yaml --preset default --seed 0 --device cuda --results-dir results/train_default_seed_0`
 - Evaluate: `uv run python scripts/run_final_evaluation.py --results-dir results --output-dir results/final_evaluation --device cpu --scenario-count 100`
 - Playback: `uv run python scripts/run_learned_playback.py --checkpoint results/train_default_seed_0/checkpoint.pt --preset default --seed 10000`
 - Full commands, artifacts, RL primer, report, and ADRs: `README.md`, `docs/rl-primer.md`, `docs/part-2-report.md`, `docs/adr/0002-mappo-pytorch.md`
