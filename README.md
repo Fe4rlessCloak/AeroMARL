@@ -8,7 +8,7 @@ Cooperative drone swarm search and rescue simulation: a configurable, seeded 2D 
 - **Baseline explorer** (`src/aeromarl/baseline.py`): a non-learning frontier explorer where each drone independently walks the shortest path to its nearest frontier using only its own private memory and sensor window.
 - **Episode runner** (`src/aeromarl/runner.py`): records transitions, per-drone team rewards, and a final summary for an episode.
 - **Proposal metrics** (`src/aeromarl/metrics.py`): survivor detection rate, exploration coverage, mission efficiency, redundant exploration, and collision frequency per episode, summarised as mean ± standard deviation over multiple episodes. Mission efficiency is averaged over episodes in which every survivor was found, including episodes that found the last survivor on their final allowed step; episodes ending with survivors undiscovered are excluded and counted separately.
-- **Headless GIF playback** (`src/aeromarl/render.py`): renders a recorded episode without an interactive window, showing walls, open cells, covered-cell highlights, distinct drone colours with optional trails, faint unfound survivors, clearly marked found survivors, a legend, and a step counter.
+- **Headless GIF playback** (`src/aeromarl/render.py`): renders a recorded episode without an interactive window, showing walls, open cells, covered-cell highlights, distinct drone colours with optional trails, each drone's recalculated planned path to its nearest frontier on every frame (dashed in the drone's colour with a target frontier marker, toggleable), faint unfound survivors, clearly marked found survivors, a legend, and a step counter.
 - **One-command demo** (`scripts/run_demo.py`): runs a seeded baseline episode with the YAML defaults and optional CLI overrides, prints the five metrics, and writes a playback GIF plus a metrics JSON file under `results/`.
 - **Automated tests** (`tests/`): pytest coverage of map generation, placement, sensing, collisions, coverage and rewards, episode end, baseline exploration, metrics, configuration overrides, rendering, and the demo path.
 
@@ -77,7 +77,7 @@ Defaults live in `configs/default.yaml` and are human-editable. `--config FILE` 
 | Step cost | `rewards.step` | `-0.01` | `--step-cost` |
 | Collision penalty | `rewards.collision` | `-0.5` | `--collision-penalty` |
 
-Playback options for the demo: `--output` / `--out` (GIF path) and `--fps` (frames per second, default `4.0`).
+Playback options for the demo: `--output` / `--out` (GIF path), `--fps` (frames per second, default `4.0`), and `--frontier-paths` / `--no-frontier-paths` (frontier-path overlay, enabled by default). The overlay uses the same known-open-cell breadth-first search and row-major nearest-frontier tie-breaking as the baseline explorer, recalculated from each frame's recorded observations.
 
 ## Project layout
 

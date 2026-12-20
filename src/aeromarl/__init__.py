@@ -1,6 +1,6 @@
 """AeroMARL: cooperative drone swarm search and rescue simulation."""
 
-from aeromarl.baseline import BaselineExplorer
+from aeromarl.baseline import BaselineExplorer, planned_frontier_path
 from aeromarl.config import (
     Config,
     RewardWeights,
@@ -40,6 +40,7 @@ __all__ = [
     "compute_episode_metrics",
     "config_from_args",
     "load_config",
+    "planned_frontier_path",
     "render_gif",
     "run_episode",
     "summarize_episodes",

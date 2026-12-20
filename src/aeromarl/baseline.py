@@ -45,7 +45,16 @@ def _frontier_cells(memory: Any) -> list[Cell]:
     return frontier
 
 
-def _action_for_observation(observation: Mapping[str, Any]) -> str:
+def planned_frontier_path(observation: Mapping[str, Any]) -> list[Cell]:
+    """Return the planned path from a drone's position to its nearest frontier.
+
+    The path follows the baseline's breadth-first search over cells the drone
+    knows are open, with equally close frontiers broken by row-major cell
+    index. It includes the drone's current cell and the target frontier cell,
+    so a zero-length path is ``[position]``. An empty list is returned when no
+    reachable frontier exists.
+    """
+
     position = observation["position"]
     start = (int(position[0]), int(position[1]))
     memory = observation["memory"]
@@ -53,7 +62,7 @@ def _action_for_observation(observation: Mapping[str, Any]) -> str:
 
     frontier = _frontier_cells(memory)
     if not frontier:
-        return "stay"
+        return []
 
     parents: dict[Cell, Cell | None] = {start: None}
     distances: dict[Cell, int] = {start: 0}
@@ -71,22 +80,27 @@ def _action_for_observation(observation: Mapping[str, Any]) -> str:
 
     reachable = [cell for cell in frontier if cell in distances]
     if not reachable:
-        return "stay"
+        return []
 
     target = min(reachable, key=lambda cell: (distances[cell], cell[0], cell[1]))
-    if target == start:
-        # The frontier is the drone's current cell, so the shortest path has
-        # length 0 and there is no first step to take (for example with a 1x1
-        # sensor window, where the current cell always borders unseen cells).
+    path: list[Cell] = [target]
+    while path[-1] != start:
+        parent = parents[path[-1]]
+        if parent is None:
+            return []
+        path.append(parent)
+    path.reverse()
+    return path
+
+
+def _action_for_observation(observation: Mapping[str, Any]) -> str:
+    path = planned_frontier_path(observation)
+    if len(path) < 2:
+        # No reachable frontier, or the frontier is the drone's current cell
+        # (zero-length path, for example with a 1x1 sensor window).
         return "stay"
 
-    step_cell = target
-    while parents[step_cell] != start:
-        parent = parents[step_cell]
-        if parent is None:
-            return "stay"
-        step_cell = parent
-
+    start, step_cell = path[0], path[1]
     delta = (step_cell[0] - start[0], step_cell[1] - start[1])
     for action, dr, dc in _MOVE_ACTIONS:
         if (dr, dc) == delta:
@@ -105,3 +119,9 @@ class BaselineExplorer:
         self, observations: Sequence[Mapping[str, Any]]
     ) -> list[str]:
         return [_action_for_observation(observation) for observation in observations]
+
+    @staticmethod
+    def planned_path(observation: Mapping[str, Any]) -> list[Cell]:
+        """Return the planned path from a drone's position to its frontier."""
+
+        return planned_frontier_path(observation)
