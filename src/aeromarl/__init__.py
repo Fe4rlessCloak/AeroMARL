@@ -56,6 +56,14 @@ from aeromarl.metrics import (
     summarize_metrics,
 )
 from aeromarl.networks import ActorNetwork, CriticNetwork, NetworkConfig
+from aeromarl.playback import (
+    DEFAULT_PLAYBACK_RESULTS_DIR,
+    LEARNED_PLAYBACK_FORMAT,
+    LEARNED_PLAYBACK_FORMAT_VERSION,
+    LearnedPlaybackResult,
+    learned_playback_output_path,
+    run_learned_playback,
+)
 from aeromarl.policy import (
     ActionSample,
     LearnedPolicy,
@@ -84,10 +92,13 @@ __all__ = [
     "CHECKPOINT_FORMAT",
     "CHECKPOINT_VERSION",
     "DEFAULT_EVALUATION_RESULTS_DIR",
+    "DEFAULT_PLAYBACK_RESULTS_DIR",
     "DRONE_ACTIONS",
     "EVALUATION_FORMAT",
     "EVALUATION_FORMAT_VERSION",
     "EVALUATION_PRESETS",
+    "LEARNED_PLAYBACK_FORMAT",
+    "LEARNED_PLAYBACK_FORMAT_VERSION",
     "MAX_MAP_SIZE",
     "MAX_SENSOR_RADIUS",
     "MAX_SENSOR_WINDOW",
@@ -109,6 +120,7 @@ __all__ = [
     "EpisodeMetrics",
     "EpisodeResult",
     "EvaluationSummary",
+    "LearnedPlaybackResult",
     "LearnedPolicy",
     "MethodEvaluation",
     "MetricSummary",
@@ -136,6 +148,7 @@ __all__ = [
     "deterministic_actions",
     "evaluate_comparison",
     "evaluate_policy",
+    "learned_playback_output_path",
     "load_checkpoint",
     "load_config",
     "planned_frontier_path",
@@ -143,6 +156,7 @@ __all__ = [
     "render_gif",
     "resolve_device",
     "run_episode",
+    "run_learned_playback",
     "sample_actions",
     "save_checkpoint",
     "seeds_for_split",
