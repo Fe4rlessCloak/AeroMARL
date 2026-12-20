@@ -62,6 +62,7 @@ def test_evaluate_policy_reuses_part1_metrics_and_reports_summary_schema():
             metrics.redundant_exploration
         )
         assert episode.collision_frequency == metrics.collision_frequency
+        assert episode.metrics == metrics
 
     expected_summary = summarize_metrics(expected_metrics)
     summary = evaluation.summary
@@ -491,3 +492,116 @@ def test_evaluate_comparison_accepts_learned_policy_for_small_device_run(
                 assert getattr(direct_episode, field) == getattr(
                     loaded_episode, field
                 )
+
+
+def test_episode_evaluation_retains_episode_metrics_object():
+    from aeromarl import EpisodeEvaluation
+    from aeromarl.metrics import EpisodeMetrics
+
+    metrics = EpisodeMetrics(
+        survivor_detection_rate=0.5,
+        exploration_coverage=0.25,
+        mission_efficiency=None,
+        redundant_exploration=0.75,
+        collision_frequency=3,
+    )
+    episode = EpisodeEvaluation(
+        method="baseline",
+        role="baseline",
+        preset="default",
+        split="test",
+        seed=10000,
+        steps=4,
+        done=True,
+        found_count=1,
+        total_survivors=2,
+        total_reward=1.5,
+        metrics=metrics,
+    )
+
+    assert episode.metrics is metrics
+    assert episode.metrics == metrics
+    # Flattened attribute access is preserved for existing callers.
+    assert episode.survivor_detection_rate == 0.5
+    assert episode.exploration_coverage == 0.25
+    assert episode.mission_efficiency is None
+    assert episode.redundant_exploration == 0.75
+    assert episode.collision_frequency == 3
+    # Serialization flattens the retained metrics object.
+    payload = episode.to_dict()
+    assert payload["metrics"] == {
+        "survivor_detection_rate": 0.5,
+        "exploration_coverage": 0.25,
+        "mission_efficiency": None,
+        "redundant_exploration": 0.75,
+        "collision_frequency": 3,
+    }
+
+    # The legacy flattened constructor shape still works.
+    legacy = EpisodeEvaluation(
+        method="baseline",
+        role="baseline",
+        preset="default",
+        split="test",
+        seed=10000,
+        steps=4,
+        done=True,
+        found_count=1,
+        total_survivors=2,
+        total_reward=1.5,
+        survivor_detection_rate=0.5,
+        exploration_coverage=0.25,
+        mission_efficiency=None,
+        redundant_exploration=0.75,
+        collision_frequency=3,
+    )
+    assert legacy == episode
+    assert legacy.metrics == metrics
+
+
+def test_method_evaluation_exposes_metrics_summary_directly():
+    from aeromarl import EvaluationSummary, MethodEvaluation
+
+    evaluation = evaluate_policy(
+        BaselineExplorer(),
+        preset="default",
+        split="test",
+        seeds=[10000],
+        method="baseline",
+        role="baseline",
+    )
+
+    # Direct MetricsSummary exposure.
+    assert isinstance(evaluation.metrics_summary, MetricsSummary)
+    assert evaluation.metrics_summary == evaluation.summary.metrics
+    assert evaluation.metrics_summary.episode_count == 1
+
+    # ``summary`` remains as a compatibility view for existing callers
+    # (final_evaluation / training), including its forwarding accessors.
+    summary = evaluation.summary
+    assert summary.method == "baseline"
+    assert summary.role == "baseline"
+    assert summary.metrics is evaluation.metrics_summary
+    assert summary.episode_count == evaluation.metrics_summary.episode_count
+    assert (
+        summary.survivor_detection_rate
+        == evaluation.metrics_summary.survivor_detection_rate
+    )
+
+    # Legacy construction via summary=EvaluationSummary(...) still works
+    # and unwraps to the same direct MetricsSummary.
+    legacy = MethodEvaluation(
+        method=evaluation.method,
+        role=evaluation.role,
+        preset=evaluation.preset,
+        split=evaluation.split,
+        seeds=evaluation.seeds,
+        episodes=evaluation.episodes,
+        summary=EvaluationSummary(
+            method=evaluation.method,
+            role=evaluation.role,
+            metrics=evaluation.metrics_summary,
+        ),
+    )
+    assert legacy == evaluation
+    assert legacy.metrics_summary == evaluation.metrics_summary

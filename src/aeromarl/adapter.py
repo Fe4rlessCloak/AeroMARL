@@ -202,30 +202,6 @@ def _stack_critic_batch(encodings: list[CriticEncoding]) -> CriticBatch:
     return CriticBatch.from_encodings(encodings)
 
 
-def _snapshot_env(env: AeroMARLEnv) -> dict[str, Any]:
-    return {
-        "size": env.size,
-        "sensor_radius": env.sensor_radius,
-        "walls": env.walls.copy(),
-        "drone_positions": list(env.drone_positions),
-        "survivors": set(env.survivors),
-        "found_survivors": set(env.found_survivors),
-        "covered": env.covered.copy(),
-        "memories": [memory.copy() for memory in env.memories],
-        "open_cell_observations": env.open_cell_observations,
-        "steps": env.steps,
-        "collisions": env.collisions,
-        "drone_collisions": list(env.drone_collisions),
-        "done": env.done,
-        "seed": env.seed,
-    }
-
-
-def _restore_env(env: AeroMARLEnv, snapshot: Mapping[str, Any]) -> None:
-    for name, value in snapshot.items():
-        setattr(env, name, value)
-
-
 class TrainingEnvAdapter:
     """Run several seeded :class:`AeroMARLEnv` instances in process.
 
@@ -340,7 +316,7 @@ class TrainingEnvAdapter:
 
         seed_list = self._validate_seeds(seeds)
         snapshots = {
-            index: _snapshot_env(self.envs[index])
+            index: self.envs[index].snapshot()
             for index, seed in enumerate(seed_list)
             if seed is not None
         }
@@ -357,7 +333,7 @@ class TrainingEnvAdapter:
                 rewards[index] = 0.0
         except Exception:
             for index, snapshot in snapshots.items():
-                _restore_env(self.envs[index], snapshot)
+                self.envs[index].restore(snapshot)
             raise
 
         self._observations = observations
@@ -458,7 +434,7 @@ class TrainingEnvAdapter:
 
         action_sets = self._validate_action_sets(actions)
         snapshots = {
-            index: _snapshot_env(self.envs[index])
+            index: self.envs[index].snapshot()
             for index, action_set in enumerate(action_sets)
             if action_set is not None
         }
@@ -480,7 +456,7 @@ class TrainingEnvAdapter:
                 )
         except Exception:
             for index, snapshot in snapshots.items():
-                _restore_env(self.envs[index], snapshot)
+                self.envs[index].restore(snapshot)
             raise
 
         self._observations = observations

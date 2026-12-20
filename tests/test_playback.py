@@ -1,5 +1,6 @@
 import json
 import os
+import runpy
 import subprocess
 import sys
 from pathlib import Path
@@ -189,6 +190,13 @@ def run_playback_cli(*args):
         text=True,
         timeout=120,
     )
+
+
+def test_learned_playback_format_metrics_is_the_shared_formatter():
+    from aeromarl.metrics import format_metrics
+
+    module = runpy.run_path(str(SCRIPT), run_name="run_learned_playback_test")
+    assert module["format_metrics"] is format_metrics
 
 
 def test_learned_playback_default_output_path_is_under_results_area(tmp_path, monkeypatch):

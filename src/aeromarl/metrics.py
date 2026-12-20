@@ -161,3 +161,27 @@ def summarize_episodes(results: Sequence[EpisodeResult]) -> MetricsSummary:
     return summarize_metrics(
         [compute_episode_metrics(result) for result in results]
     )
+
+
+def format_metrics(metrics: EpisodeMetrics) -> str:
+    """Render the five per-episode metrics as the demo/playback text lines.
+
+    This is the single formatter shared by ``scripts/run_demo.py`` and
+    ``scripts/run_learned_playback.py`` so their printed output stays
+    identical.
+    """
+
+    if metrics.mission_efficiency is None:
+        efficiency = "not completed (all survivors not found)"
+    else:
+        unit = "step" if metrics.mission_efficiency == 1 else "steps"
+        efficiency = f"{metrics.mission_efficiency} {unit}"
+    return "\n".join(
+        [
+            f"Survivor detection rate: {metrics.survivor_detection_rate:.3f}",
+            f"Exploration coverage: {metrics.exploration_coverage:.3f}",
+            f"Mission efficiency: {efficiency}",
+            f"Redundant exploration: {metrics.redundant_exploration:.3f}",
+            f"Collision frequency: {float(metrics.collision_frequency):.3f}",
+        ]
+    )

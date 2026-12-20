@@ -9,6 +9,7 @@ from aeromarl import (
     summarize_episodes,
     summarize_metrics,
 )
+from aeromarl.metrics import EpisodeMetrics, format_metrics
 from support import ScenarioEnv, open_map
 
 
@@ -264,3 +265,54 @@ def test_mission_efficiency_summary_averages_multiple_complete_episodes():
     assert summary.excluded_episode_count == 1
     assert summary.mission_efficiency.mean == pytest.approx(1.5)
     assert summary.mission_efficiency.std == pytest.approx(0.5)
+
+
+@pytest.mark.parametrize(
+    ("metrics", "expected"),
+    [
+        (
+            EpisodeMetrics(
+                survivor_detection_rate=1.0,
+                exploration_coverage=0.5,
+                mission_efficiency=1,
+                redundant_exploration=0.25,
+                collision_frequency=2,
+            ),
+            "Survivor detection rate: 1.000\n"
+            "Exploration coverage: 0.500\n"
+            "Mission efficiency: 1 step\n"
+            "Redundant exploration: 0.250\n"
+            "Collision frequency: 2.000",
+        ),
+        (
+            EpisodeMetrics(
+                survivor_detection_rate=0.0,
+                exploration_coverage=0.46875,
+                mission_efficiency=12,
+                redundant_exploration=2 / 3,
+                collision_frequency=0,
+            ),
+            "Survivor detection rate: 0.000\n"
+            "Exploration coverage: 0.469\n"
+            "Mission efficiency: 12 steps\n"
+            "Redundant exploration: 0.667\n"
+            "Collision frequency: 0.000",
+        ),
+        (
+            EpisodeMetrics(
+                survivor_detection_rate=0.5,
+                exploration_coverage=0.25,
+                mission_efficiency=None,
+                redundant_exploration=0.0,
+                collision_frequency=1,
+            ),
+            "Survivor detection rate: 0.500\n"
+            "Exploration coverage: 0.250\n"
+            "Mission efficiency: not completed (all survivors not found)\n"
+            "Redundant exploration: 0.000\n"
+            "Collision frequency: 1.000",
+        ),
+    ],
+)
+def test_format_metrics_renders_the_five_metrics(metrics, expected):
+    assert format_metrics(metrics) == expected

@@ -115,6 +115,13 @@ def test_demo_runs_small_scenario_writes_gif_and_prints_five_metrics(tmp_path: P
     )
 
 
+def test_demo_format_metrics_is_the_shared_metrics_formatter():
+    from aeromarl.metrics import format_metrics
+
+    module = runpy.run_path(str(SCRIPT), run_name="run_demo_format_test")
+    assert module["format_metrics"] is format_metrics
+
+
 def test_demo_metrics_json_is_strict_and_rejects_nan_constants(tmp_path: Path):
     output_path = tmp_path / "strict.gif"
 

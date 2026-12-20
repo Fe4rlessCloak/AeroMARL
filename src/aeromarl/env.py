@@ -274,6 +274,31 @@ def _validate_scenario(
     )
 
 
+@dataclass(frozen=True, eq=False)
+class EnvSnapshot:
+    """Opaque copy of an :class:`AeroMARLEnv`'s mutable episode state.
+
+    Created by :meth:`AeroMARLEnv.snapshot` and consumed by
+    :meth:`AeroMARLEnv.restore`. Equality is identity-based because the
+    snapshot holds NumPy arrays; compare restored behaviour, not snapshots.
+    """
+
+    size: int
+    sensor_radius: int
+    walls: np.ndarray
+    drone_positions: list[Cell]
+    survivors: set[Cell]
+    found_survivors: set[Cell]
+    covered: np.ndarray
+    memories: list[np.ndarray]
+    open_cell_observations: int
+    steps: int
+    collisions: int
+    drone_collisions: list[int]
+    done: bool
+    seed: int | None
+
+
 class AeroMARLEnv:
     """Configurable seeded grid search world.
 
@@ -298,6 +323,58 @@ class AeroMARLEnv:
         self.drone_collisions: list[int] = []
         self.done = False
         self.seed: int | None = None
+
+    def snapshot(self) -> EnvSnapshot:
+        """Return an independent copy of the env's mutable episode state.
+
+        The env owns which attributes constitute its state, so callers
+        (e.g. the training adapter's rollback) do not need to copy or
+        assign arbitrary simulator attributes themselves. ``config`` is
+        not included: it is fixed for the env's lifetime.
+        """
+
+        return EnvSnapshot(
+            size=self.size,
+            sensor_radius=self.sensor_radius,
+            walls=self.walls.copy(),
+            drone_positions=list(self.drone_positions),
+            survivors=set(self.survivors),
+            found_survivors=set(self.found_survivors),
+            covered=self.covered.copy(),
+            memories=[memory.copy() for memory in self.memories],
+            open_cell_observations=self.open_cell_observations,
+            steps=self.steps,
+            collisions=self.collisions,
+            drone_collisions=list(self.drone_collisions),
+            done=self.done,
+            seed=self.seed,
+        )
+
+    def restore(self, snapshot: EnvSnapshot) -> None:
+        """Restore state captured by :meth:`snapshot`.
+
+        Mutable values are copied again on restore, so the snapshot stays
+        valid for reuse and later env mutation cannot alias into it.
+        """
+
+        if not isinstance(snapshot, EnvSnapshot):
+            raise TypeError(
+                "restore() requires an EnvSnapshot from snapshot()"
+            )
+        self.size = snapshot.size
+        self.sensor_radius = snapshot.sensor_radius
+        self.walls = snapshot.walls.copy()
+        self.drone_positions = list(snapshot.drone_positions)
+        self.survivors = set(snapshot.survivors)
+        self.found_survivors = set(snapshot.found_survivors)
+        self.covered = snapshot.covered.copy()
+        self.memories = [memory.copy() for memory in snapshot.memories]
+        self.open_cell_observations = snapshot.open_cell_observations
+        self.steps = snapshot.steps
+        self.collisions = snapshot.collisions
+        self.drone_collisions = list(snapshot.drone_collisions)
+        self.done = snapshot.done
+        self.seed = snapshot.seed
 
     def reset(
         self,
