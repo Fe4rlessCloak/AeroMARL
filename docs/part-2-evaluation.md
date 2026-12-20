@@ -81,9 +81,12 @@ results/train_hard_large_seed_2/checkpoint.pt
 
 The driver fails clearly if any expected checkpoint is missing or
 incompatible. Given the same checkpoints and test seeds, the JSON, CSV,
-Markdown, and PNG artifacts are deterministic and contain no wall-clock
-timestamps or absolute output paths (covered by
-`tests/test_final_evaluation.py`).
+Markdown, and PNG artifacts are deterministic and contain no absolute
+output paths (covered by `tests/test_final_evaluation.py`). They are not
+timestamp-free: JSON preserves checkpoint metadata verbatim, including any
+timestamps embedded in the selected checkpoints, so identical checkpoints
+regenerate identical artifacts. This driver only evaluates the untouched
+test split; there is no configurable split option.
 
 ## Artifact layout
 

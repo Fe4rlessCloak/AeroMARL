@@ -13,6 +13,12 @@ from aeromarl import (
     FINAL_EVALUATION_FORMAT_VERSION,
     run_final_evaluation,
 )
+from aeromarl.final_evaluation_reporting import (
+    exclusion_counts,
+    exclusion_label,
+    exclusion_percentage,
+    overview_exclusion_counts,
+)
 from aeromarl.metrics import METRIC_NAMES
 from support import make_test_checkpoint
 
@@ -34,6 +40,73 @@ def _make_training_checkpoints(
             seed=seed,
             name=f"train_{preset}_seed_{seed}/checkpoint.pt",
         )
+
+
+def _exclusion_entry(baseline, per_seed, aggregate):
+    return {
+        "baseline": {
+            "excluded_episode_count": baseline[0],
+            "episode_count": baseline[1],
+        },
+        "per_training_seed": {
+            str(seed): {
+                "excluded_episode_count": count[0],
+                "episode_count": count[1],
+            }
+            for seed, count in per_seed.items()
+        },
+        "learned_seed_aggregate": {
+            "excluded_episode_count": aggregate[0],
+            "episode_count": aggregate[1],
+        },
+    }
+
+
+def test_exclusion_counts_are_baseline_seeds_then_aggregate():
+    entry = _exclusion_entry(
+        baseline=(32, 100),
+        per_seed={0: (49, 100), 1: (57, 100), 2: (29, 100)},
+        aggregate=(135, 300),
+    )
+    assert exclusion_counts(entry, (0, 1, 2)) == [
+        (32, 100),
+        (49, 100),
+        (57, 100),
+        (29, 100),
+        (135, 300),
+    ]
+
+
+def test_overview_exclusion_counts_pool_all_seeds_without_double_counting():
+    # Independently known aggregates from the recorded final evaluation:
+    # default learned 135/300 = 45%, hard_medium 267/300 = 89%,
+    # hard_large 297/300 = 99%. The buggy counts[2:] slice dropped seed 0
+    # and double-counted the aggregate, giving 44.2/87.4/98.8 instead.
+    cases = [
+        ((32, 100), {0: (49, 100), 1: (57, 100), 2: (29, 100)}, (135, 300), 45.0),
+        ((44, 100), {0: (97, 100), 1: (85, 100), 2: (85, 100)}, (267, 300), 89.0),
+        ((47, 100), {0: (100, 100), 1: (99, 100), 2: (98, 100)}, (297, 300), 99.0),
+    ]
+    for baseline, per_seed, aggregate, learned_pct in cases:
+        entry = _exclusion_entry(baseline, per_seed, aggregate)
+        overview_baseline, overview_learned = overview_exclusion_counts(
+            entry, (0, 1, 2)
+        )
+        assert overview_baseline == baseline
+        assert overview_learned == aggregate
+        assert exclusion_percentage(overview_learned) == pytest.approx(
+            learned_pct
+        )
+        assert exclusion_percentage(overview_baseline) == pytest.approx(
+            100.0 * baseline[0] / baseline[1]
+        )
+
+
+def test_exclusion_label_includes_denominator_and_percent():
+    assert exclusion_label((297, 300)) == "297/300 (99%)"
+    assert exclusion_label((32, 100)) == "32/100 (32%)"
+    assert exclusion_label((0, 0)) == "0/0 (0%)"
+    assert exclusion_percentage((0, 0)) == 0.0
 
 
 def test_final_evaluation_writes_per_seed_and_aggregate_artifacts(tmp_path):
@@ -147,6 +220,20 @@ def test_final_evaluation_writes_per_seed_and_aggregate_artifacts(tmp_path):
         "0": entry["per_training_seed"]["0"]["excluded_episode_count"],
         "1": entry["per_training_seed"]["1"]["excluded_episode_count"],
     }
+    # Overview plot data must match the payload aggregates exactly.
+    overview_baseline, overview_learned = overview_exclusion_counts(
+        entry, (0, 1)
+    )
+    assert overview_baseline == (
+        entry["baseline"]["excluded_episode_count"],
+        entry["baseline"]["episode_count"],
+    )
+    assert overview_learned == (
+        aggregate["excluded_episode_count"],
+        aggregate["episode_count"],
+    )
+    assert exclusion_label(overview_learned).endswith("%)")
+    assert "/" in exclusion_label(overview_learned)
     for name in METRIC_NAMES:
         metric = aggregate["per_metric"][name]
         seed_means = [
@@ -286,7 +373,8 @@ def test_final_evaluation_validates_inputs_and_requires_checkpoints(tmp_path):
     results_dir = tmp_path / "results"
     results_dir.mkdir()
 
-    with pytest.raises(ValueError, match="test"):
+    # split is not configurable: this driver is test-only by construction.
+    with pytest.raises(TypeError, match="split"):
         run_final_evaluation(results_dir=results_dir, split="validation")
     with pytest.raises(ValueError, match="unknown evaluation preset"):
         run_final_evaluation(results_dir=results_dir, presets=("unknown",))
