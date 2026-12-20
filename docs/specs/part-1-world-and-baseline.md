@@ -1,6 +1,6 @@
 # Part 1 Spec — World, Baseline Explorer, and Measurements
 
-**Status:** Agreed. This spec covers the first build stage of AeroMARL only: the simulated world, a hand-written non-learning baseline explorer, measurements, and playback. Learning (PPO / MARL training) is Part 2 and is out of scope here.
+**Status:** Agreed. This spec covers the first build stage of AeroMARL only: the simulated world, a hand-written non-learning baseline explorer, measurements, and playback. Learning (PPO / MARL training) is Part 2; it is implemented in the current repository and documented in [`README.md`](../../README.md) and [`docs/part-2-report.md`](../part-2-report.md).
 
 Related docs: [`GLOSSARY.md`](../../GLOSSARY.md) (canonical terms) and [`docs/adr/0001-custom-simulator-and-uv.md`](../adr/0001-custom-simulator-and-uv.md).
 
@@ -137,7 +137,9 @@ All metrics are computed per episode and summarised over test episodes as **mean
 - Playback: GIF file is produced and non-empty.
 - Config: CLI overrides change settings as expected.
 
-## 11. Out of Scope for Part 1 (Deferred to Part 2)
+## 11. Out of Scope for Part 1 (Now Implemented in Part 2)
+
+These items were deferred beyond Part 1 and are now implemented in the Part 2 repository code and documentation:
 
 - PPO implementation, actor–critic networks, GAE, training loop, checkpoints.
 - Learned cooperative policy and parameter-sharing MARL setup.
