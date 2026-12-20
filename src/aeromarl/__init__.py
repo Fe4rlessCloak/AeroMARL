@@ -18,6 +18,7 @@ from aeromarl.metrics import (
     summarize_episodes,
     summarize_metrics,
 )
+from aeromarl.render import render_gif
 from aeromarl.runner import EpisodeResult, Policy, Transition, run_episode
 
 __all__ = [
@@ -39,6 +40,7 @@ __all__ = [
     "compute_episode_metrics",
     "config_from_args",
     "load_config",
+    "render_gif",
     "run_episode",
     "summarize_episodes",
     "summarize_metrics",

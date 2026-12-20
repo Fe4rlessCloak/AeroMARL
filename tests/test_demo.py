@@ -1,0 +1,125 @@
+import os
+import runpy
+import subprocess
+import sys
+from pathlib import Path
+
+from PIL import Image
+
+from aeromarl.config import config_from_args
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = REPO_ROOT / "scripts" / "run_demo.py"
+
+METRIC_LABELS = (
+    "Survivor detection rate",
+    "Exploration coverage",
+    "Mission efficiency",
+    "Redundant exploration",
+    "Collision frequency",
+)
+
+
+def run_demo_cli(*args):
+    env = os.environ.copy()
+    env["MPLBACKEND"] = "Agg"
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), *args],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+
+def test_demo_runs_small_scenario_writes_gif_and_prints_five_metrics(tmp_path: Path):
+    output_path = tmp_path / "results" / "demo.gif"
+
+    completed = run_demo_cli(
+        "--size",
+        "8",
+        "--wall-density",
+        "0.0",
+        "--drones",
+        "2",
+        "--survivors",
+        "1",
+        "--sensor-radius",
+        "1",
+        "--steps",
+        "4",
+        "--seed",
+        "5",
+        "--output",
+        str(output_path),
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert output_path.exists()
+    assert output_path.stat().st_size > 0
+    assert output_path.read_bytes()[:6] in (b"GIF87a", b"GIF89a")
+    with Image.open(output_path) as gif:
+        assert 2 <= gif.n_frames <= 5
+    for label in METRIC_LABELS:
+        assert label in completed.stdout
+    assert "seed 5" in completed.stdout
+    assert "8x8 map" in completed.stdout
+    assert "2 drones" in completed.stdout
+    assert "step limit 4" in completed.stdout
+    assert str(output_path) in completed.stdout
+
+
+def test_demo_uses_default_seed_when_unspecified(tmp_path: Path):
+    output_path = tmp_path / "demo_default_seed.gif"
+
+    completed = run_demo_cli(
+        "--size",
+        "8",
+        "--wall-density",
+        "0.0",
+        "--drones",
+        "2",
+        "--survivors",
+        "1",
+        "--sensor-radius",
+        "1",
+        "--steps",
+        "2",
+        "--output",
+        str(output_path),
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert "seed 0" in completed.stdout
+    assert output_path.exists()
+    assert output_path.stat().st_size > 0
+
+
+def test_demo_cli_overrides_yaml_config(tmp_path: Path):
+    config_path = tmp_path / "custom.yaml"
+    config_path.write_text("size: 10\nstep_limit: 40\ndrones: 2\n")
+    module = runpy.run_path(str(SCRIPT), run_name="run_demo_test_module")
+    parser = module["build_demo_parser"]()
+
+    args = parser.parse_args(
+        [
+            "--config",
+            str(config_path),
+            "--size",
+            "12",
+            "--seed",
+            "9",
+            "--steps",
+            "25",
+            "--out",
+            str(tmp_path / "out.gif"),
+        ]
+    )
+    config = config_from_args(args)
+
+    assert config.size == 12
+    assert config.step_limit == 25
+    assert config.seed == 9
+    assert config.drones == 2
+    assert args.output == tmp_path / "out.gif"
