@@ -110,9 +110,18 @@ class EpisodeResult:
 def run_episode(
     environment: Any, policy: Policy, seed: int
 ) -> EpisodeResult:
-    """Reset ``environment`` with ``seed`` and run until the episode is done."""
+    """Reset ``environment`` with ``seed`` and run until the episode is done.
+
+    If ``policy`` exposes a callable ``reset_episode`` hook (as
+    :class:`~aeromarl.policy.LearnedPolicy` does), it is called once after the
+    environment reset so stateful policies can restart per-episode tracking
+    such as step progress. Part 1 policy callables are unaffected.
+    """
 
     observations, info = environment.reset(seed=seed)
+    reset_episode = getattr(policy, "reset_episode", None)
+    if callable(reset_episode):
+        reset_episode()
     initial_observations = _snapshot(observations)
     initial_info = _snapshot(info)
     transitions: list[Transition] = []

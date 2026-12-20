@@ -113,6 +113,37 @@ def _build_config(data: Mapping[str, Any]) -> Config:
     return Config(**values, rewards=replace(RewardWeights(), **rewards))
 
 
+def config_to_dict(config: Config) -> dict[str, Any]:
+    """Return a checkpoint/JSON-friendly mapping of every configuration field."""
+
+    return {
+        "size": config.size,
+        "wall_density": config.wall_density,
+        "drones": config.drones,
+        "survivors": config.survivors,
+        "sensor_radius": config.sensor_radius,
+        "step_limit": config.step_limit,
+        "seed": config.seed,
+        "rewards": {
+            "survivor": config.rewards.survivor,
+            "new_coverage": config.rewards.new_coverage,
+            "step": config.rewards.step,
+            "collision": config.rewards.collision,
+        },
+    }
+
+
+def config_from_dict(data: Mapping[str, Any]) -> Config:
+    """Rebuild a :class:`Config` from a mapping produced by :func:`config_to_dict`."""
+
+    if not isinstance(data, Mapping):
+        raise ValueError("config must be a mapping")
+    raw = dict(data)
+    if "rewards" in raw:
+        raw["rewards"] = _as_reward_mapping(raw["rewards"])
+    return _build_config(raw)
+
+
 def load_config(
     path: Path | str | None = None,
     overrides: Mapping[str, Any] | None = None,
