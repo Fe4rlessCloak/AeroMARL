@@ -12,6 +12,7 @@ from types import MappingProxyType
 from typing import Mapping, Sequence
 
 from aeromarl.config import Config, RewardWeights
+from aeromarl.validation import validate_positive_int
 
 
 @dataclass(frozen=True)
@@ -140,9 +141,8 @@ def seeds_for_split(split: str, count: int | None = None) -> tuple[int, ...]:
     seeds = seed_range.seeds
     if count is None:
         return seeds
-    if isinstance(count, bool) or not isinstance(count, int):
-        raise ValueError("count must be a positive integer")
-    if count < 1 or count > len(seeds):
+    count = validate_positive_int(count, "count")
+    if count > len(seeds):
         raise ValueError(
             f"count must be between 1 and {len(seeds)} for split {split!r}"
         )

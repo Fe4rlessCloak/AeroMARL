@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import csv
 import json
-import math
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -18,34 +17,41 @@ from typing import Any, Mapping, Sequence
 import torch
 
 from aeromarl.baseline import BaselineExplorer
-from aeromarl.checkpoint import CheckpointMetadata, load_checkpoint
+from aeromarl.checkpoint import (
+    CheckpointInput,
+    CheckpointMetadata,
+    resolve_checkpoint,
+    validate_policy_config,
+)
 from aeromarl.config import Config, config_to_dict
 from aeromarl.env import AeroMARLEnv
 from aeromarl.metrics import (
+    METRIC_NAMES,
     EpisodeMetrics,
+    MetricsSummary,
     MetricSummary,
     compute_episode_metrics,
     summarize_metrics,
 )
-from aeromarl.policy import LearnedPolicy, resolve_device
+from aeromarl.policy import resolve_device
 from aeromarl.presets import (
     preset_config,
     seeds_for_split,
     validate_scenario_seeds,
 )
 from aeromarl.runner import Policy, run_episode
+from aeromarl.serialization import (
+    csv_float,
+    metadata_payload,
+    metric_summary_csv_fields,
+    metric_summary_csv_values,
+    metric_summary_payload,
+)
 
 EVALUATION_FORMAT = "aeromarl-evaluation"
 EVALUATION_FORMAT_VERSION = 1
 DEFAULT_EVALUATION_RESULTS_DIR = Path("results")
 
-_METRIC_NAMES = (
-    "survivor_detection_rate",
-    "exploration_coverage",
-    "mission_efficiency",
-    "redundant_exploration",
-    "collision_frequency",
-)
 _EPISODE_CSV_FIELDS = (
     "method",
     "role",
@@ -57,11 +63,7 @@ _EPISODE_CSV_FIELDS = (
     "found_count",
     "total_survivors",
     "total_reward",
-    "survivor_detection_rate",
-    "exploration_coverage",
-    "mission_efficiency",
-    "redundant_exploration",
-    "collision_frequency",
+    *METRIC_NAMES,
 )
 _SUMMARY_CSV_FIELDS = (
     "method",
@@ -70,11 +72,7 @@ _SUMMARY_CSV_FIELDS = (
     "split",
     "episode_count",
     "excluded_episode_count",
-    *(
-        f"{name}_{statistic}"
-        for name in _METRIC_NAMES
-        for statistic in ("mean", "std")
-    ),
+    *metric_summary_csv_fields(),
 )
 
 
@@ -113,28 +111,46 @@ class EpisodeEvaluation:
             "total_survivors": self.total_survivors,
             "total_reward": self.total_reward,
             "metrics": {
-                "survivor_detection_rate": self.survivor_detection_rate,
-                "exploration_coverage": self.exploration_coverage,
-                "mission_efficiency": self.mission_efficiency,
-                "redundant_exploration": self.redundant_exploration,
-                "collision_frequency": self.collision_frequency,
+                name: getattr(self, name) for name in METRIC_NAMES
             },
         }
 
 
 @dataclass(frozen=True)
 class EvaluationSummary:
-    """Mean and population standard deviation of all five metrics."""
+    """Method/role labels plus the shared metric summary object."""
 
     method: str
     role: str
-    episode_count: int
-    excluded_episode_count: int
-    survivor_detection_rate: MetricSummary
-    exploration_coverage: MetricSummary
-    mission_efficiency: MetricSummary
-    redundant_exploration: MetricSummary
-    collision_frequency: MetricSummary
+    metrics: MetricsSummary
+
+    @property
+    def episode_count(self) -> int:
+        return self.metrics.episode_count
+
+    @property
+    def excluded_episode_count(self) -> int:
+        return self.metrics.excluded_episode_count
+
+    @property
+    def survivor_detection_rate(self) -> MetricSummary:
+        return self.metrics.survivor_detection_rate
+
+    @property
+    def exploration_coverage(self) -> MetricSummary:
+        return self.metrics.exploration_coverage
+
+    @property
+    def mission_efficiency(self) -> MetricSummary:
+        return self.metrics.mission_efficiency
+
+    @property
+    def redundant_exploration(self) -> MetricSummary:
+        return self.metrics.redundant_exploration
+
+    @property
+    def collision_frequency(self) -> MetricSummary:
+        return self.metrics.collision_frequency
 
 
 @dataclass(frozen=True)
@@ -220,25 +236,11 @@ def _evaluate_method(
         summary=EvaluationSummary(
             method=method,
             role=role,
-            episode_count=summary.episode_count,
-            excluded_episode_count=summary.excluded_episode_count,
-            survivor_detection_rate=summary.survivor_detection_rate,
-            exploration_coverage=summary.exploration_coverage,
-            mission_efficiency=summary.mission_efficiency,
-            redundant_exploration=summary.redundant_exploration,
-            collision_frequency=summary.collision_frequency,
+            metrics=summary,
         ),
         metadata=metadata,
     )
 
-
-def _validate_policy_config(
-    policy: Policy, config: Config, *, preset: str
-) -> None:
-    if isinstance(policy, LearnedPolicy) and policy.env_config != config:
-        raise ValueError(
-            f"learned policy environment config does not match preset {preset!r}"
-        )
 
 
 def evaluate_policy(
@@ -259,7 +261,7 @@ def evaluate_policy(
     """
 
     config = preset_config(preset)
-    _validate_policy_config(policy, config, preset=preset)
+    validate_policy_config(policy, config, preset=preset)
     resolved_seeds = _resolve_seeds(split, seeds, count)
     return _evaluate_method(
         policy,
@@ -286,43 +288,6 @@ class ComparisonResult:
     summary_csv_path: Path | None = None
 
 
-CheckpointInput = Path | str | LearnedPolicy
-
-
-def _metadata_payload(
-    metadata: CheckpointMetadata | Mapping[str, Any] | None,
-) -> Any:
-    if metadata is None:
-        return None
-    if isinstance(metadata, CheckpointMetadata):
-        return metadata.to_dict()
-    if isinstance(metadata, Mapping):
-        return _jsonable(metadata)
-    return None
-
-
-def _jsonable(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        return {str(key): _jsonable(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_jsonable(item) for item in value]
-    if isinstance(value, (str, int, float, bool)) or value is None:
-        return value
-    return str(value)
-
-
-def _finite_or_none(value: float) -> float | None:
-    number = float(value)
-    return number if math.isfinite(number) else None
-
-
-def _metric_summary_payload(summary: MetricSummary) -> dict[str, float | None]:
-    return {
-        "mean": _finite_or_none(summary.mean),
-        "std": _finite_or_none(summary.std),
-    }
-
-
 def _evaluation_payload(result: ComparisonResult) -> dict[str, Any]:
     methods_payload: list[dict[str, Any]] = []
     for method in result.methods:
@@ -334,12 +299,12 @@ def _evaluation_payload(result: ComparisonResult) -> dict[str, Any]:
                 "episode_count": summary.episode_count,
                 "excluded_episode_count": summary.excluded_episode_count,
                 "metrics": {
-                    name: _metric_summary_payload(
+                    name: metric_summary_payload(
                         getattr(summary, name)
                     )
-                    for name in _METRIC_NAMES
+                    for name in METRIC_NAMES
                 },
-                "checkpoint_metadata": _metadata_payload(method.metadata),
+                "checkpoint_metadata": metadata_payload(method.metadata),
                 "episodes": [
                     episode.to_dict() for episode in method.episodes
                 ],
@@ -354,13 +319,6 @@ def _evaluation_payload(result: ComparisonResult) -> dict[str, Any]:
         "seeds": list(result.seeds),
         "methods": methods_payload,
     }
-
-
-def _csv_float(value: Any) -> str:
-    if value is None:
-        return ""
-    number = float(value)
-    return repr(number) if math.isfinite(number) else ""
 
 
 def _write_episodes_csv(path: Path, result: ComparisonResult) -> None:
@@ -382,20 +340,20 @@ def _write_episodes_csv(path: Path, result: ComparisonResult) -> None:
                         "done": "true" if episode.done else "false",
                         "found_count": episode.found_count,
                         "total_survivors": episode.total_survivors,
-                        "total_reward": repr(float(episode.total_reward)),
-                        "survivor_detection_rate": repr(
-                            float(episode.survivor_detection_rate)
+                        "total_reward": csv_float(episode.total_reward),
+                        "survivor_detection_rate": csv_float(
+                            episode.survivor_detection_rate
                         ),
-                        "exploration_coverage": repr(
-                            float(episode.exploration_coverage)
+                        "exploration_coverage": csv_float(
+                            episode.exploration_coverage
                         ),
                         "mission_efficiency": (
                             ""
                             if episode.mission_efficiency is None
                             else episode.mission_efficiency
                         ),
-                        "redundant_exploration": repr(
-                            float(episode.redundant_exploration)
+                        "redundant_exploration": csv_float(
+                            episode.redundant_exploration
                         ),
                         "collision_frequency": episode.collision_frequency,
                     }
@@ -418,10 +376,7 @@ def _write_summary_csv(path: Path, result: ComparisonResult) -> None:
                 "episode_count": summary.episode_count,
                 "excluded_episode_count": summary.excluded_episode_count,
             }
-            for name in _METRIC_NAMES:
-                metric_summary = getattr(summary, name)
-                row[f"{name}_mean"] = _csv_float(metric_summary.mean)
-                row[f"{name}_std"] = _csv_float(metric_summary.std)
+            row.update(metric_summary_csv_values(summary))
             writer.writerow(row)
 
 
@@ -528,22 +483,14 @@ def evaluate_comparison(
     learned_evaluations: list[MethodEvaluation] = []
     for name in sorted_names:
         checkpoint_input = checkpoints[name]
-        if isinstance(checkpoint_input, (str, Path)):
-            policy: Policy = load_checkpoint(
-                checkpoint_input,
-                device=resolved_device,
-                expected_preset=preset,
-                expected_config=config,
-            )
-            metadata = policy.metadata
-        elif isinstance(checkpoint_input, LearnedPolicy):
-            _validate_policy_config(checkpoint_input, config, preset=preset)
-            policy = checkpoint_input
-            metadata = policy.metadata
-        else:
-            raise TypeError(
-                f"checkpoint {name!r} must be a path or LearnedPolicy"
-            )
+        policy = resolve_checkpoint(
+            checkpoint_input,
+            preset=preset,
+            config=config,
+            device=resolved_device,
+            label=name,
+        )
+        metadata = policy.metadata
         learned_evaluations.append(
             _evaluate_method(
                 policy,

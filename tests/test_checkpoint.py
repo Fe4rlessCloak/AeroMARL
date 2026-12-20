@@ -20,37 +20,27 @@ from aeromarl.checkpoint import (
     save_checkpoint,
 )
 from aeromarl.config import config_to_dict
-from support import ScenarioEnv, open_map
+from support import (
+    ScenarioEnv,
+    make_test_metadata,
+    make_test_policy,
+    open_map,
+)
 
-
-def make_policy(seed=0, **overrides):
-    torch.manual_seed(seed)
-    config = load_config(
-        overrides={
-            "size": 16,
-            "drones": 3,
-            "survivors": 3,
-            "sensor_radius": 3,
-            "step_limit": 5,
-            **overrides,
-        }
-    )
-    return LearnedPolicy(env_config=config)
+make_policy = make_test_policy
 
 
 def make_metadata(env_config, **overrides):
     values = {
         "preset": "default",
         "training_seed": 17,
-        "config": config_to_dict(env_config),
         "code_commit": "abc123",
-        "device": "cpu",
         "environment_steps": 1234,
         "wall_clock_seconds": 42.5,
         "timestamp": "2026-01-02T03:04:05+00:00",
     }
     values.update(overrides)
-    return CheckpointMetadata(**values)
+    return make_test_metadata(env_config, **values)
 
 
 def load_payload(path):
@@ -146,16 +136,68 @@ def test_checkpoint_metadata_defaults_timestamp_and_validates_fields(tmp_path):
         make_metadata(policy.env_config, device="")
     with pytest.raises(ValueError):
         make_metadata(policy.env_config, config="not a mapping")
+    with pytest.raises(ValueError):
+        make_metadata(policy.env_config, training_config="not a mapping")
+
+
+def test_checkpoint_metadata_round_trips_full_training_config(tmp_path):
+    policy = make_policy(seed=12)
+    training_config = {
+        "preset": "default",
+        "seed": 17,
+        "total_environment_steps": 100000,
+        "num_envs": 8,
+        "rollout_steps": 64,
+        "learning_rate": 0.0003,
+        "discount": 0.99,
+        "gae_lambda": 0.95,
+        "clip_range": 0.2,
+        "epochs": 4,
+        "minibatches": 4,
+        "entropy_coef": 0.01,
+        "value_coef": 0.5,
+        "max_grad_norm": 0.5,
+        "validation_interval_steps": 10000,
+        "validation_scenario_count": 30,
+        "validate_at_start": True,
+    }
+    metadata = make_metadata(
+        policy.env_config, training_config=training_config
+    )
+    path = save_checkpoint(
+        tmp_path / "policy.pt", policy, metadata
+    )
+
+    loaded = load_checkpoint(path)
+
+    assert loaded.metadata.training_config == training_config
+    assert loaded.metadata.to_dict()["training_config"] == training_config
+
+    # Older metadata without the optional training_config key still loads.
+    payload = load_payload(path)
+    legacy_metadata = dict(payload["metadata"])
+    legacy_metadata.pop("training_config")
+    payload["metadata"] = legacy_metadata
+    legacy_path = tmp_path / "legacy.pt"
+    save_payload(legacy_path, payload)
+    loaded_legacy = load_checkpoint(legacy_path)
+    assert loaded_legacy.metadata.training_config is None
 
 
 def test_checkpoint_metadata_snapshot_does_not_alias_caller_mapping(tmp_path):
     config = load_config(overrides={"step_limit": 5})
     config_dict = config_to_dict(config)
-    metadata = make_metadata(config, config=config_dict)
+    training_dict = {"preset": "default", "seed": 1}
+    metadata = make_metadata(
+        config, config=config_dict, training_config=training_dict
+    )
     config_dict["step_limit"] = 999
+    training_dict["seed"] = 999
 
     assert metadata.config["step_limit"] == 5
     assert metadata.to_dict()["config"]["step_limit"] == 5
+    assert metadata.training_config["seed"] == 1
+    assert metadata.to_dict()["training_config"]["seed"] == 1
 
 
 def test_checkpoint_load_transfers_to_requested_available_devices(tmp_path):
@@ -303,6 +345,37 @@ def test_checkpoint_loading_rejects_incompatible_architecture_and_weights(
     path = tmp_path / "bad_critic.pt"
     save_payload(path, payload)
     with pytest.raises(CheckpointError, match="weights must be mappings"):
+        load_checkpoint(path)
+
+
+@pytest.mark.parametrize(
+    ("state_key", "label", "bad_value"),
+    [
+        ("actor_state_dict", "actor", float("nan")),
+        ("actor_state_dict", "actor", float("inf")),
+        ("critic_state_dict", "critic", float("nan")),
+        ("critic_state_dict", "critic", float("-inf")),
+    ],
+)
+def test_checkpoint_loading_rejects_non_finite_weights(
+    tmp_path, state_key, label, bad_value
+):
+    policy = make_policy(seed=11)
+    base_path = save_checkpoint(
+        tmp_path / "base.pt", policy, make_metadata(policy.env_config)
+    )
+    base = load_payload(base_path)
+    state = {
+        name: tensor.clone() for name, tensor in base[state_key].items()
+    }
+    first_name = next(iter(state))
+    state[first_name] = torch.full_like(state[first_name], bad_value)
+    payload = dict(base)
+    payload[state_key] = state
+    path = tmp_path / f"non_finite_{label}_{state_key}.pt"
+    save_payload(path, payload)
+
+    with pytest.raises(CheckpointError, match=f"non-finite {label} weights"):
         load_checkpoint(path)
 
 

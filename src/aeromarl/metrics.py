@@ -10,7 +10,7 @@ mean and population standard deviation across episodes.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from typing import Sequence
 
 from aeromarl.runner import EpisodeResult
@@ -65,6 +65,13 @@ class MetricsSummary:
     mission_efficiency: MetricSummary
     redundant_exploration: MetricSummary
     collision_frequency: MetricSummary
+
+
+METRIC_NAMES: tuple[str, ...] = tuple(
+    field.name
+    for field in fields(MetricsSummary)
+    if field.name not in {"episode_count", "excluded_episode_count"}
+)
 
 
 def _summarize_values(values: Sequence[float]) -> MetricSummary:

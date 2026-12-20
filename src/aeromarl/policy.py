@@ -57,8 +57,16 @@ def _validate_logits(logits: torch.Tensor) -> torch.Tensor:
     return logits
 
 
-def _entropy(probs: torch.Tensor) -> torch.Tensor:
-    return torch.special.entr(probs).sum(dim=-1)
+def _entropy_from_log_probs(log_probs: torch.Tensor) -> torch.Tensor:
+    # Compute entropy from log-probabilities instead of torch.special.entr on
+    # probabilities: when softmax probabilities underflow to zero, entr(0)
+    # has a non-finite backward gradient. ``probs * log_probs`` with the
+    # zero-probability terms masked out stays finite in both value and gradient.
+    probs = log_probs.exp()
+    terms = torch.where(
+        probs > 0, probs * log_probs, torch.zeros_like(probs)
+    )
+    return -terms.sum(dim=-1)
 
 
 def sample_actions(
@@ -86,7 +94,7 @@ def sample_actions(
     selected_log_probs = log_probs.gather(
         -1, actions.unsqueeze(-1)
     ).squeeze(-1)
-    entropies = _entropy(probs)
+    entropies = _entropy_from_log_probs(log_probs)
     return ActionSample(
         actions=actions,
         log_probs=selected_log_probs,
@@ -121,12 +129,11 @@ def action_log_probs_and_entropies(
         or int(action_tensor.max()) >= ACTION_COUNT
     ):
         raise ValueError(f"actions must be in [0, {ACTION_COUNT - 1}]")
-    probs = torch.softmax(logits, dim=-1)
     log_probs = torch.log_softmax(logits, dim=-1)
     selected_log_probs = log_probs.gather(
         -1, action_tensor.unsqueeze(-1)
     ).squeeze(-1)
-    return selected_log_probs, _entropy(probs)
+    return selected_log_probs, _entropy_from_log_probs(log_probs)
 
 
 def action_names(actions: torch.Tensor | Sequence[Any]) -> Any:
@@ -350,16 +357,7 @@ class LearnedPolicy:
             self.encoder.encode_actor(observation, step=step)
             for observation in observations
         ]
-        return ActorBatch(
-            memory=torch.stack([encoding.memory for encoding in encodings]),
-            sensor=torch.stack([encoding.sensor for encoding in encodings]),
-            position=torch.stack(
-                [encoding.position for encoding in encodings]
-            ),
-            step_progress=torch.stack(
-                [encoding.step_progress for encoding in encodings]
-            ),
-        )
+        return ActorBatch.from_encodings(encodings)
 
     def deterministic_actions_for_observations(
         self, observations: Sequence[dict[str, Any]], *, step: int

@@ -19,10 +19,8 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from aeromarl import (  # noqa: E402
-    Config,
     add_training_arguments,
     current_code_commit,
-    load_config,
     run_training,
     training_config_from_args,
 )
@@ -51,12 +49,6 @@ def build_train_parser() -> argparse.ArgumentParser:
         default=None,
         help="artifact output directory (default: results/train_<preset>_seed_<seed>)",
     )
-    parser.add_argument(
-        "--env-config",
-        type=Path,
-        default=None,
-        help="optional Part 1 YAML environment config overriding preset world settings",
-    )
     return parser
 
 
@@ -65,12 +57,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         training_config = training_config_from_args(args)
-        env_config: Config | None = (
-            load_config(args.env_config) if args.env_config is not None else None
-        )
         result = run_training(
             training_config,
-            env_config=env_config,
             device=args.device,
             results_dir=args.results_dir,
             code_commit=current_code_commit(),

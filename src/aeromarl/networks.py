@@ -24,6 +24,7 @@ from aeromarl.encoding import (
     MAX_SENSOR_WINDOW,
 )
 from aeromarl.env import DRONE_ACTIONS
+from aeromarl.validation import validate_positive_int
 
 _ARCHITECTURE_KEYS = (
     "memory_channels",
@@ -55,12 +56,6 @@ def _validate_channels(value: Any, label: str) -> tuple[int, int]:
         if isinstance(channel, bool) or not isinstance(channel, int) or channel < 1:
             raise ValueError(f"{label} must be a pair of positive integers")
     return int(channels[0]), int(channels[1])
-
-
-def _validate_positive_int(value: Any, label: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{label} must be a positive integer")
-    return int(value)
 
 
 @dataclass(frozen=True)
@@ -108,12 +103,12 @@ class NetworkConfig:
         object.__setattr__(
             self,
             "actor_hidden_dim",
-            _validate_positive_int(self.actor_hidden_dim, "actor_hidden_dim"),
+            validate_positive_int(self.actor_hidden_dim, "actor_hidden_dim"),
         )
         object.__setattr__(
             self,
             "critic_hidden_dim",
-            _validate_positive_int(self.critic_hidden_dim, "critic_hidden_dim"),
+            validate_positive_int(self.critic_hidden_dim, "critic_hidden_dim"),
         )
         fixed = {
             "memory_channels": (self.memory_channels, ACTOR_MEMORY_CHANNELS),

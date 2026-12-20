@@ -67,6 +67,8 @@ def test_evaluate_policy_reuses_part1_metrics_and_reports_summary_schema():
     summary = evaluation.summary
     assert summary.method == "baseline"
     assert summary.role == "baseline"
+    assert isinstance(summary.metrics, MetricsSummary)
+    assert summary.metrics == expected_summary
     assert summary.episode_count == 2
     assert summary.excluded_episode_count == expected_summary.excluded_episode_count
     assert summary.excluded_episode_count == sum(
@@ -134,40 +136,20 @@ import torch
 
 from aeromarl import (
     CheckpointError,
-    CheckpointMetadata,
     LearnedPolicy,
+    MetricsSummary,
     config_to_dict,
     evaluate_comparison,
     load_checkpoint,
-    save_checkpoint,
 )
-
-
-METRIC_NAMES = (
-    "survivor_detection_rate",
-    "exploration_coverage",
-    "mission_efficiency",
-    "redundant_exploration",
-    "collision_frequency",
-)
+from aeromarl.metrics import METRIC_NAMES
+from support import make_test_checkpoint
 
 
 def _make_checkpoint(tmp_path, preset="default", seed=0, name="policy.pt"):
-    config = preset_config(preset)
-    torch.manual_seed(seed)
-    policy = LearnedPolicy(env_config=config)
-    metadata = CheckpointMetadata(
-        preset=preset,
-        training_seed=seed,
-        config=config,
-        code_commit="test-commit",
-        device="cpu",
-        environment_steps=0,
-        wall_clock_seconds=1.0,
-        timestamp="2026-01-01T00:00:00+00:00",
+    return make_test_checkpoint(
+        tmp_path, preset=preset, seed=seed, name=name
     )
-    path = save_checkpoint(tmp_path / name, policy, metadata)
-    return path, config, metadata
 
 
 def _assert_close_or_none(actual, expected):

@@ -20,32 +20,14 @@ from aeromarl import (
     run_learned_playback,
     save_checkpoint,
 )
-
-METRIC_NAMES = (
-    "survivor_detection_rate",
-    "exploration_coverage",
-    "mission_efficiency",
-    "redundant_exploration",
-    "collision_frequency",
-)
+from aeromarl.metrics import METRIC_NAMES
+from support import make_test_checkpoint
 
 
 def make_checkpoint(tmp_path, preset="default", seed=0, name="policy.pt"):
-    config = preset_config(preset)
-    torch.manual_seed(seed)
-    policy = LearnedPolicy(env_config=config)
-    metadata = CheckpointMetadata(
-        preset=preset,
-        training_seed=seed,
-        config=config_to_dict(config),
-        code_commit="test-commit",
-        device="cpu",
-        environment_steps=0,
-        wall_clock_seconds=1.0,
-        timestamp="2026-01-01T00:00:00+00:00",
+    return make_test_checkpoint(
+        tmp_path, preset=preset, seed=seed, name=name
     )
-    path = save_checkpoint(tmp_path / name, policy, metadata)
-    return path, config, metadata
 
 
 def reject_json_constant(token):
@@ -91,6 +73,7 @@ def test_learned_playback_writes_gif_and_metrics_json_with_greedy_deterministic_
     assert data["seed"] == seed
     assert data["device"] == "cpu"
     assert data["checkpoint_metadata"] == metadata.to_dict()
+    assert "seed" not in data["settings"]
     assert data["settings"] == {
         "size": config.size,
         "wall_density": config.wall_density,
