@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Run a seeded baseline AeroMARL episode, print its metrics, and write a GIF.
+"""Run a seeded baseline AeroMARL episode, and write its GIF and metrics.
 
 Defaults come from ``configs/default.yaml`` and can be overridden with the
 same configuration flags used elsewhere (for example ``--size 20 --seed 7
---steps 150``). The demo also accepts ``--output``/``--out`` for the GIF path.
+--steps 150``). The demo also accepts ``--output``/``--out`` for the GIF path;
+a matching metrics JSON file is written alongside it.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -61,13 +63,56 @@ def build_demo_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def metrics_output_path(output_path: Path | str) -> Path:
+    """Path of the metrics JSON written alongside a demo GIF."""
+
+    return Path(output_path).with_suffix(".json")
+
+
+def _metrics_payload(
+    config: Config, result, metrics: EpisodeMetrics, seed: int
+) -> dict:
+    return {
+        "seed": seed,
+        "settings": {
+            "size": config.size,
+            "wall_density": config.wall_density,
+            "drones": config.drones,
+            "survivors": config.survivors,
+            "sensor_radius": config.sensor_radius,
+            "step_limit": config.step_limit,
+            "rewards": {
+                "survivor": config.rewards.survivor,
+                "new_coverage": config.rewards.new_coverage,
+                "step": config.rewards.step,
+                "collision": config.rewards.collision,
+            },
+        },
+        "outcome": {
+            "steps": result.steps,
+            "done": result.done,
+            "found_count": result.summary["found_count"],
+            "total_survivors": result.summary["total_survivors"],
+            "collisions": result.summary["collisions"],
+            "total_rewards": list(result.total_rewards),
+        },
+        "metrics": {
+            "survivor_detection_rate": metrics.survivor_detection_rate,
+            "exploration_coverage": metrics.exploration_coverage,
+            "mission_efficiency": metrics.mission_efficiency,
+            "redundant_exploration": metrics.redundant_exploration,
+            "collision_frequency": metrics.collision_frequency,
+        },
+    }
+
+
 def run_demo(
     config: Config,
     output_path: Path | str | None = None,
     *,
     fps: float = DEFAULT_FPS,
 ):
-    """Run one seeded baseline episode, render its GIF, and return results."""
+    """Run one seeded baseline episode, write GIF + metrics, and return results."""
 
     seed = DEMO_SEED if config.seed is None else int(config.seed)
     if output_path is None:
@@ -78,6 +123,12 @@ def run_demo(
     result = run_episode(environment, BaselineExplorer(), seed=seed)
     metrics = compute_episode_metrics(result)
     render_gif(result, output_path, fps=fps)
+    metrics_path = metrics_output_path(output_path)
+    metrics_path.parent.mkdir(parents=True, exist_ok=True)
+    metrics_path.write_text(
+        json.dumps(_metrics_payload(config, result, metrics, seed), indent=2) + "\n",
+        encoding="utf-8",
+    )
     return result, metrics, output_path, seed
 
 
@@ -119,6 +170,7 @@ def main(argv=None) -> int:
     print("Metrics:")
     print(format_metrics(metrics))
     print(f"Playback GIF: {output_path}")
+    print(f"Metrics JSON: {metrics_output_path(output_path)}")
     return 0
 
 

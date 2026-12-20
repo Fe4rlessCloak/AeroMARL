@@ -72,12 +72,20 @@ def _read_yaml(path: Path) -> dict[str, Any]:
     return dict(data)
 
 
-def _merge_rewards(base: Mapping[str, Any], override: Mapping[str, Any]) -> dict[str, Any]:
+def _as_reward_mapping(raw: Any) -> dict[str, Any]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        raise ValueError("rewards must be a mapping")
+    return dict(raw)
+
+
+def _merge_rewards(base: Mapping[str, Any], override: Any) -> dict[str, Any]:
     merged = dict(base)
-    unknown = set(override) - set(_REWARD_FIELDS)
+    merged.update(_as_reward_mapping(override))
+    unknown = set(merged) - set(_REWARD_FIELDS)
     if unknown:
         raise ValueError(f"unknown reward setting(s): {', '.join(sorted(unknown))}")
-    merged.update(override)
     return merged
 
 
@@ -86,15 +94,8 @@ def _build_config(data: Mapping[str, Any]) -> Config:
     if unknown:
         raise ValueError(f"unknown configuration setting(s): {', '.join(sorted(unknown))}")
     values = {key: value for key, value in data.items() if key != "rewards"}
-    raw_rewards = data.get("rewards") or {}
-    if not isinstance(raw_rewards, Mapping):
-        raise ValueError("rewards must be a mapping")
-    unknown_rewards = set(raw_rewards) - set(_REWARD_FIELDS)
-    if unknown_rewards:
-        raise ValueError(
-            f"unknown reward setting(s): {', '.join(sorted(unknown_rewards))}"
-        )
-    return Config(**values, rewards=replace(RewardWeights(), **raw_rewards))
+    rewards = _merge_rewards({}, data.get("rewards"))
+    return Config(**values, rewards=replace(RewardWeights(), **rewards))
 
 
 def load_config(
@@ -106,18 +107,13 @@ def load_config(
     config_path = Path(path) if path is not None else DEFAULT_CONFIG_PATH
     data = _read_yaml(config_path)
     if "rewards" in data:
-        raw_rewards = data["rewards"] or {}
-        if not isinstance(raw_rewards, Mapping):
-            raise ValueError("rewards must be a mapping")
-        data["rewards"] = dict(raw_rewards)
+        data["rewards"] = _as_reward_mapping(data["rewards"])
 
     if overrides:
         for key, value in overrides.items():
             if value is None:
                 continue
             if key == "rewards":
-                if not isinstance(value, Mapping):
-                    raise ValueError("rewards must be a mapping")
                 data["rewards"] = _merge_rewards(data.get("rewards") or {}, value)
             elif key not in _CONFIG_FIELDS:
                 raise ValueError(f"unknown configuration setting(s): {key}")

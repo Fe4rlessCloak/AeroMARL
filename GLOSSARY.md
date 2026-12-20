@@ -51,7 +51,7 @@ An open cell that has been inside at least one drone's sensor window at least on
 The fraction of a map's searchable area that is covered.
 
 **Private memory**:
-A drone's own record of what it has observed: seen walls and open cells, cells it has covered, and its own position. It is never shared with other drones.
+A drone's own record of what it has observed: seen walls and open cells in its own memory map, plus its own position. It is updated only from that drone's own sensor window and is never shared with other drones.
 
 **Survivor**:
 A stationary hidden target located on an open cell, discovered when it enters a drone's sensor window.

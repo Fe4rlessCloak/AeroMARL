@@ -10,15 +10,22 @@ from __future__ import annotations
 from collections import deque
 from typing import Any, Mapping, Sequence
 
-from aeromarl.env import ACTION_DELTAS, CELL_OPEN, CELL_UNKNOWN, DRONE_ACTIONS
+from aeromarl.env import ACTION_DELTAS, CELL_OPEN, CELL_UNKNOWN
 
 Cell = tuple[int, int]
 
 _MOVE_ACTIONS = tuple(
-    (action, ACTION_DELTAS[action][0], ACTION_DELTAS[action][1])
-    for action in DRONE_ACTIONS
+    (action, dr, dc)
+    for action, (dr, dc) in ACTION_DELTAS.items()
     if action != "stay"
 )
+
+
+def _in_bounds_neighbors(row: int, col: int, size: int):
+    for _, dr, dc in _MOVE_ACTIONS:
+        neighbor_row, neighbor_col = row + dr, col + dc
+        if 0 <= neighbor_row < size and 0 <= neighbor_col < size:
+            yield neighbor_row, neighbor_col
 
 
 def _frontier_cells(memory: Any) -> list[Cell]:
@@ -30,15 +37,11 @@ def _frontier_cells(memory: Any) -> list[Cell]:
         for col in range(size):
             if memory[row, col] != CELL_OPEN:
                 continue
-            for _, dr, dc in _MOVE_ACTIONS:
-                neighbor_row, neighbor_col = row + dr, col + dc
-                if (
-                    0 <= neighbor_row < size
-                    and 0 <= neighbor_col < size
-                    and memory[neighbor_row, neighbor_col] == CELL_UNKNOWN
-                ):
-                    frontier.append((row, col))
-                    break
+            if any(
+                memory[neighbor_row, neighbor_col] == CELL_UNKNOWN
+                for neighbor_row, neighbor_col in _in_bounds_neighbors(row, col, size)
+            ):
+                frontier.append((row, col))
     return frontier
 
 
@@ -57,14 +60,10 @@ def _action_for_observation(observation: Mapping[str, Any]) -> str:
     queue: deque[Cell] = deque([start])
     while queue:
         row, col = queue.popleft()
-        for _, dr, dc in _MOVE_ACTIONS:
-            neighbor = (row + dr, col + dc)
-            neighbor_row, neighbor_col = neighbor
+        for neighbor in _in_bounds_neighbors(row, col, size):
             if (
-                0 <= neighbor_row < size
-                and 0 <= neighbor_col < size
-                and neighbor not in parents
-                and memory[neighbor_row, neighbor_col] == CELL_OPEN
+                neighbor not in parents
+                and memory[neighbor[0], neighbor[1]] == CELL_OPEN
             ):
                 parents[neighbor] = (row, col)
                 distances[neighbor] = distances[(row, col)] + 1
@@ -76,6 +75,9 @@ def _action_for_observation(observation: Mapping[str, Any]) -> str:
 
     target = min(reachable, key=lambda cell: (distances[cell], cell[0], cell[1]))
     if target == start:
+        # The frontier is the drone's current cell, so the shortest path has
+        # length 0 and there is no first step to take (for example with a 1x1
+        # sensor window, where the current cell always borders unseen cells).
         return "stay"
 
     step_cell = target

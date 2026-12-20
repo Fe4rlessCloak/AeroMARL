@@ -4,7 +4,7 @@ import numpy as np
 from PIL import Image
 
 from aeromarl import AeroMARLEnv, Scenario, load_config, run_episode
-from aeromarl.render import render_gif
+from aeromarl.render import DRONE_COLORS, drone_colors, render_gif
 
 
 class ScenarioEnv(AeroMARLEnv):
@@ -43,6 +43,39 @@ def test_render_gif_writes_non_empty_animated_gif_in_results_folder(tmp_path: Pa
     assert output_path.exists()
     assert output_path.stat().st_size > 0
     assert output_path.read_bytes()[:6] in (b"GIF87a", b"GIF89a")
+    with Image.open(output_path) as gif:
+        assert gif.n_frames == len(result.transitions) + 1
+
+
+def test_drone_colors_are_distinct_beyond_the_base_palette():
+    colors = drone_colors(14)
+
+    assert tuple(colors[: len(DRONE_COLORS)]) == DRONE_COLORS
+    assert len(colors) == 14
+    assert len(set(colors)) == 14
+
+
+def test_render_gif_supports_more_than_eight_drones(tmp_path: Path):
+    starts = [(0, 0), (0, 1), (0, 2), (0, 3), (0, 4),
+              (1, 0), (1, 1), (1, 2), (1, 3), (1, 4)]
+    scenario = Scenario(
+        map=np.zeros((5, 5), dtype=bool),
+        drone_starts=starts,
+        survivor_cells=[(4, 4)],
+    )
+    env = ScenarioEnv(
+        load_config(overrides={"sensor_radius": 0, "step_limit": 1}), scenario
+    )
+    result = run_episode(
+        env, lambda observations: ["stay"] * len(observations), seed=11
+    )
+    output_path = tmp_path / "many_drones.gif"
+
+    returned_path = render_gif(result, output_path)
+
+    assert returned_path == output_path
+    assert output_path.exists()
+    assert output_path.stat().st_size > 0
     with Image.open(output_path) as gif:
         assert gif.n_frames == len(result.transitions) + 1
 

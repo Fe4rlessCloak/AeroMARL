@@ -335,6 +335,36 @@ def test_reset_applies_starting_sensor_windows_without_reward():
     )
 
 
+def test_reset_with_zero_survivors_is_done_with_zero_reward():
+    scenario = Scenario(
+        map=np.zeros((4, 4), dtype=bool),
+        drone_starts=[(0, 0), (3, 3)],
+        survivor_cells=[],
+    )
+    env = make_env(sensor_radius=1)
+
+    _, info = env.reset(seed=5, scenario=scenario)
+
+    assert env.done is True
+    assert info["done"] is True
+    assert info["steps"] == 0
+    assert info["total_survivors"] == 0
+    assert info["found_count"] == 0
+    assert info["rewards"] == [0.0, 0.0]
+    assert info["reward"] == 0.0
+
+
+def test_reset_generated_world_with_zero_survivors_is_done():
+    env = make_env(size=6, survivors=0, sensor_radius=1)
+
+    _, info = env.reset(seed=3)
+
+    assert env.survivors == set()
+    assert env.done is True
+    assert info["done"] is True
+    assert info["rewards"] == [0.0, 0.0, 0.0]
+
+
 def test_config_overrides_control_world_construction():
     args = build_parser().parse_args(
         [
