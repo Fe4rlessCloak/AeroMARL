@@ -6,15 +6,16 @@ reported full multi-seed MAPPO training runs (GitHub issue #18, part of #11).
 
 ## Hardware requirement
 
-Full multi-seed training requires a **CUDA GPU with at least 16 GB VRAM** (for
-example an NVIDIA GeForce RTX 4060 Ti 16 GB). CPU and MPS are only for smoke
-tests and CI. Every benchmark and training command below passes
-`--device cuda`; `scripts/train.py` fails fast if CUDA is unavailable instead
-of silently falling back to CPU. Do not start full multi-seed training on
-CPU/MPS.
+Full multi-seed training requires a **CUDA GPU with at least 16 GB nominal
+VRAM** (for example an NVIDIA GeForce RTX 4060 Ti 16 GB). CPU and MPS are only
+for tiny smoke budgets and CI. `scripts/train.py` defaults `--device` to
+`cuda`, fails fast if CUDA is unavailable instead of silently falling back to
+CPU, rejects CUDA devices below 16 GB nominal VRAM, and rejects full-budget
+CPU/MPS runs. Every benchmark and training command below passes
+`--device cuda` explicitly. Do not start full multi-seed training on CPU/MPS.
 
-Benchmark and training host: NVIDIA GeForce RTX 4060 Ti (16 GB VRAM, 15.6 GiB
-reported by PyTorch), `torch 2.16.0+cu132` (CUDA 13.2).
+Benchmark and training host: NVIDIA GeForce RTX 4060 Ti (16 GB nominal VRAM,
+15.6 GiB reported by PyTorch), `torch 2.16.0+cu132` (CUDA 13.2).
 
 ## Throughput benchmark and budget choice
 
@@ -23,7 +24,7 @@ The benchmark command is:
 ```bash
 uv run python scripts/benchmark_training.py \
   --device cuda \
-  --results-dir "/home/Fe4rlessCloak/Documents/Machine Learning/AeroMARL/results"
+  --results-dir results
 ```
 
 `scripts/benchmark_training.py` measures, for each evaluation preset, 51,200
@@ -32,7 +33,9 @@ stepping, and observation encoding, excluding greedy validation), followed by
 one timed greedy validation check on the 30 validation-split scenarios
 (seeds 5000–5029). It projects wall-clock time for candidate budgets using the
 configured 20,000-step validation cadence. The machine-readable result is
-written to the git-ignored `results/training_benchmark.json`.
+written to the git-ignored `results/training_benchmark.json`. (The recorded
+run used the original host's absolute results path; the relative path above,
+from the repository root, produces the same layout.)
 
 Recorded benchmark results on the RTX 4060 Ti:
 
@@ -109,27 +112,44 @@ Optional throughput benchmark (same as above):
 ```bash
 uv run python scripts/benchmark_training.py \
   --device cuda \
-  --results-dir "/home/Fe4rlessCloak/Documents/Machine Learning/AeroMARL/results"
+  --results-dir results
 ```
 
-Full training runs (all three presets × seeds 0, 1, 2). Each command passes an
-absolute results directory under the main repository's git-ignored `results/`
-area, uses the committed `configs/training_default.yaml`, and requests
-`--device cuda`:
+Full training runs (all three presets × seeds 0, 1, 2). The recorded runs used
+absolute results directories under the original host's git-ignored `results/`
+area (the `/home/Fe4rlessCloak/Documents/Machine Learning/AeroMARL/results`
+prefix); the portable loop below uses the equivalent relative paths from the
+repository root, uses the committed `configs/training_default.yaml`, requests
+`--device cuda`, and captures each run's stdout/stderr to
+`results/console_logs/train_<preset>_seed_<seed>.log`:
 
 ```bash
-uv run python scripts/train.py --config configs/training_default.yaml --preset default --seed 0 --device cuda --results-dir "/home/Fe4rlessCloak/Documents/Machine Learning/AeroMARL/results/train_default_seed_0"
-uv run python scripts/train.py --config configs/training_default.yaml --preset default --seed 1 --device cuda --results-dir "/home/Fe4rlessCloak/Documents/Machine Learning/AeroMARL/results/train_default_seed_1"
-uv run python scripts/train.py --config configs/training_default.yaml --preset default --seed 2 --device cuda --results-dir "/home/Fe4rlessCloak/Documents/Machine Learning/AeroMARL/results/train_default_seed_2"
-
-uv run python scripts/train.py --config configs/training_default.yaml --preset hard_medium --seed 0 --device cuda --results-dir "/home/Fe4rlessCloak/Documents/Machine Learning/AeroMARL/results/train_hard_medium_seed_0"
-uv run python scripts/train.py --config configs/training_default.yaml --preset hard_medium --seed 1 --device cuda --results-dir "/home/Fe4rlessCloak/Documents/Machine Learning/AeroMARL/results/train_hard_medium_seed_1"
-uv run python scripts/train.py --config configs/training_default.yaml --preset hard_medium --seed 2 --device cuda --results-dir "/home/Fe4rlessCloak/Documents/Machine Learning/AeroMARL/results/train_hard_medium_seed_2"
-
-uv run python scripts/train.py --config configs/training_default.yaml --preset hard_large --seed 0 --device cuda --results-dir "/home/Fe4rlessCloak/Documents/Machine Learning/AeroMARL/results/train_hard_large_seed_0"
-uv run python scripts/train.py --config configs/training_default.yaml --preset hard_large --seed 1 --device cuda --results-dir "/home/Fe4rlessCloak/Documents/Machine Learning/AeroMARL/results/train_hard_large_seed_1"
-uv run python scripts/train.py --config configs/training_default.yaml --preset hard_large --seed 2 --device cuda --results-dir "/home/Fe4rlessCloak/Documents/Machine Learning/AeroMARL/results/train_hard_large_seed_2"
+mkdir -p results/console_logs
+for preset in default hard_medium hard_large; do
+  for seed in 0 1 2; do
+    uv run python scripts/train.py \
+      --config configs/training_default.yaml \
+      --preset "$preset" --seed "$seed" --device cuda \
+      --results-dir "results/train_${preset}_seed_${seed}" \
+      > "results/console_logs/train_${preset}_seed_${seed}.log" 2>&1
+  done
+done
 ```
+
+For a single run, add the same redirection, e.g.
+`> results/console_logs/train_default_seed_0.log 2>&1` (creating
+`results/console_logs/` first).
+
+After the training runs, generate the machine-readable summary of all runs:
+
+```bash
+uv run python scripts/summarize_training_runs.py --results-dir results
+```
+
+This writes `results/training_runs_summary.json`. Together with the benchmark
+above (`results/training_benchmark.json`) and the captured console logs
+(`results/console_logs/train_<preset>_seed_<seed>.log` for each of the nine
+runs), these commands regenerate every recorded training artifact.
 
 Each run directory contains:
 
@@ -152,7 +172,11 @@ contains a CUDA-trained selected `checkpoint.pt` that reloads with matching
 metadata/config, finite CSV/JSON logs, and a valid `learning_curves.png`.
 Artifacts are generated under the git-ignored main-repository results area and
 are not committed; a machine-readable summary of the verified runs is written to
-`results/training_runs_summary.json`.
+`results/training_runs_summary.json` by
+`uv run python scripts/summarize_training_runs.py --results-dir results`, and
+each run's captured stdout/stderr is under
+`results/console_logs/train_<preset>_seed_<seed>.log` (see the reproduction
+commands above).
 
 | Preset | Seed | Budget | Wall clock (s) | Selected step | Selected validation detection | Selected validation coverage | Selected validation mission efficiency |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -167,7 +191,9 @@ are not committed; a machine-readable summary of the verified runs is written to
 | `hard_large` | 2 | 300000 | 234.43 | 300000 | 0.400 | 0.452 | 55.000 |
 
 Each checkpoint path is
-`/home/Fe4rlessCloak/Documents/Machine Learning/AeroMARL/results/train_<preset>_seed_<seed>/checkpoint.pt`.
+`results/train_<preset>_seed_<seed>/checkpoint.pt` relative to the repository
+root (recorded under the original host's absolute
+`/home/Fe4rlessCloak/Documents/Machine Learning/AeroMARL/results` prefix).
 The selected validation metrics are greedy means over the 30 validation
 scenarios; mission efficiency is averaged only over episodes that found every
 survivor (the selected `hard_large` seeds 0 and 1 checkpoints completed no
