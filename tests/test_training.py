@@ -1,3 +1,4 @@
+import argparse
 import csv
 import importlib.util
 import json
@@ -21,10 +22,13 @@ from aeromarl.adapter import TrainingEnvAdapter
 from aeromarl.networks import NetworkConfig
 from aeromarl.training import (
     FULL_TRAINING_MIN_CUDA_MEMORY_BYTES,
+    _explained_variance,
     SMOKE_TRAINING_MAX_ENVIRONMENT_STEPS,
     TrainingConfig,
+    add_training_arguments,
     load_training_config,
     run_training,
+    training_config_from_args,
     validate_training_device_and_budget,
     validation_rank_key,
 )
@@ -131,6 +135,173 @@ def test_training_config_exposes_budget_rollout_hyperparameters_and_cadence():
 
 def test_training_config_inherits_ppo_defaults_from_ppo_config():
     assert TrainingConfig().ppo_config == PPOConfig()
+
+
+def test_training_config_opt_in_field_defaults_and_round_trip():
+    config = TrainingConfig(
+        actor_architecture="ego_directional",
+        critic_architecture="summary",
+        normalize_advantages=True,
+        separate_grad_clipping=True,
+    )
+
+    assert TrainingConfig.from_dict(config.to_dict()) == config
+    defaults = TrainingConfig()
+    assert defaults.actor_architecture == "legacy"
+    assert defaults.critic_architecture == "legacy"
+    assert defaults.normalize_advantages is False
+    assert defaults.separate_grad_clipping is False
+
+
+def test_training_config_from_dict_accepts_legacy_schema_without_new_fields():
+    legacy_keys = {
+        "preset", "seed", "total_environment_steps", "num_envs",
+        "rollout_steps", "learning_rate", "discount", "gae_lambda",
+        "clip_range", "epochs", "minibatches", "entropy_coef",
+        "value_coef", "max_grad_norm", "validation_interval_steps",
+        "validation_scenario_count", "validate_at_start",
+    }
+    legacy = {
+        key: value
+        for key, value in TrainingConfig().to_dict().items()
+        if key in legacy_keys
+    }
+    assert set(legacy) == legacy_keys
+
+    restored = TrainingConfig.from_dict(legacy)
+
+    assert restored.actor_architecture == "legacy"
+    assert restored.critic_architecture == "legacy"
+    assert restored.normalize_advantages is False
+    assert restored.separate_grad_clipping is False
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"actor_architecture": "unknown"},
+        {"actor_architecture": True},
+        {"critic_architecture": "ego"},
+        {"critic_architecture": None},
+        {"normalize_advantages": "yes"},
+        {"normalize_advantages": 1},
+        {"separate_grad_clipping": 0},
+    ],
+)
+def test_training_config_rejects_invalid_opt_in_fields(overrides):
+    with pytest.raises(ValueError):
+        TrainingConfig(**overrides)
+
+
+def test_training_cli_arguments_wire_opt_in_fields(tmp_path):
+    parser = argparse.ArgumentParser()
+    add_training_arguments(parser)
+    args = parser.parse_args(
+        [
+            "--config", str(tmp_path / "missing-not-used.yaml"),
+            "--actor-architecture", "ego",
+            "--critic-architecture", "summary",
+            "--normalize-advantages",
+            "--separate-grad-clipping",
+        ]
+    )
+    # training_config_from_args would load the YAML; point it at a real tiny
+    # file via --config by writing one, to exercise the full CLI->YAML path.
+    (tmp_path / "missing-not-used.yaml").write_text("seed: 3\n")
+
+    config = training_config_from_args(args)
+
+    assert config.actor_architecture == "ego"
+    assert config.critic_architecture == "summary"
+    assert config.normalize_advantages is True
+    assert config.separate_grad_clipping is True
+
+
+def test_resolve_network_config_uses_training_architectures_without_explicit():
+    from aeromarl.training import _resolve_network_config
+
+    config = TrainingConfig(
+        actor_architecture="ego_directional", critic_architecture="summary"
+    )
+
+    resolved = _resolve_network_config(config, None)
+
+    assert resolved.actor_architecture == "ego_directional"
+    assert resolved.critic_architecture == "summary"
+
+
+def test_resolve_network_config_explicit_config_wins():
+    # The explicit seam wins; run_training persists the effective
+    # (explicit) architectures in metadata/log/result.config, verified by
+    # test_run_training_wires_training_config_architectures (and its
+    # reverse-direction counterpart below).
+    from aeromarl.training import _resolve_network_config
+
+    explicit = tiny_network_config()
+    config = TrainingConfig(
+        actor_architecture="ego", critic_architecture="summary"
+    )
+
+    assert _resolve_network_config(config, explicit) is explicit
+
+
+def test_run_training_wires_training_config_architectures(tmp_path):
+    # Explicit tiny network carries the identifiers; the resolved config is
+    # recorded in the checkpoint (explicit-injection seam wins by design).
+    tiny = NetworkConfig(
+        actor_conv_channels=(4, 4),
+        sensor_conv_channels=(4, 4),
+        critic_conv_channels=(4, 4),
+        actor_hidden_dim=8,
+        critic_hidden_dim=8,
+        actor_architecture="ego",
+        critic_architecture="summary",
+    )
+    result = run_training(
+        tiny_training_config(),
+        device="cpu",
+        results_dir=tmp_path / "arch-wiring",
+        code_commit="test-commit",
+        network_config=tiny,
+    )
+
+    loaded = load_checkpoint(result.checkpoint_path)
+    assert loaded.network_config.actor_architecture == "ego"
+    assert loaded.network_config.critic_architecture == "summary"
+    # Persisted metadata/log/result record the effective (injected)
+    # architectures, superseding the TrainingConfig defaults ("legacy").
+    assert loaded.metadata.training_config["actor_architecture"] == "ego"
+    assert loaded.metadata.training_config["critic_architecture"] == "summary"
+    assert result.config.actor_architecture == "ego"
+    assert result.config.critic_architecture == "summary"
+    payload = json.loads(result.log_json_path.read_text(encoding="utf-8"))
+    assert payload["config"]["actor_architecture"] == "ego"
+    assert payload["config"]["critic_architecture"] == "summary"
+    assert payload["config"] == loaded.metadata.training_config
+
+
+def test_run_training_persists_effective_architectures_over_config(tmp_path):
+    # Reverse direction: TrainingConfig asks for ego/summary, but the
+    # injected tiny network is legacy — persisted metadata must say legacy.
+    result = run_training(
+        tiny_training_config(
+            actor_architecture="ego", critic_architecture="summary"
+        ),
+        device="cpu",
+        results_dir=tmp_path / "effective-arch",
+        code_commit="test-commit",
+        network_config=tiny_network_config(),
+    )
+
+    loaded = load_checkpoint(result.checkpoint_path)
+    assert loaded.network_config.actor_architecture == "legacy"
+    assert loaded.network_config.critic_architecture == "legacy"
+    assert loaded.metadata.training_config["actor_architecture"] == "legacy"
+    assert loaded.metadata.training_config["critic_architecture"] == "legacy"
+    assert result.config.actor_architecture == "legacy"
+    assert result.config.critic_architecture == "legacy"
+    payload = json.loads(result.log_json_path.read_text(encoding="utf-8"))
+    assert payload["config"] == loaded.metadata.training_config
 
 
 def test_training_config_loads_yaml_and_applies_overrides(tmp_path: Path):
@@ -420,6 +591,11 @@ def test_run_training_smoke_writes_checkpoint_logs_csv_and_learning_curve(
         update.entropy_bonus,
         update.total_loss,
         update.grad_norm,
+        update.actor_grad_norm,
+        update.critic_grad_norm,
+        update.approx_kl,
+        update.clip_fraction,
+        update.explained_variance,
         update.mean_reward,
         update.mean_return,
         update.mean_value,
@@ -434,6 +610,7 @@ def test_run_training_smoke_writes_checkpoint_logs_csv_and_learning_curve(
             assert math.isfinite(value) or math.isnan(value)
         assert math.isfinite(validation.summary.survivor_detection_rate.mean)
         assert math.isfinite(validation.summary.exploration_coverage.mean)
+    assert update.explained_variance <= 1.0 + 1e-9
 
     expected_best = min(
         result.validations,
@@ -512,16 +689,56 @@ def test_run_training_smoke_writes_checkpoint_logs_csv_and_learning_curve(
         "entropy_bonus",
         "total_loss",
         "grad_norm",
+        "actor_grad_norm",
+        "critic_grad_norm",
+        "approx_kl",
+        "clip_fraction",
+        "explained_variance",
         "mean_return",
     }
+    assert payload["updates"][0]["explained_variance"] == pytest.approx(
+        update.explained_variance
+    )
 
     with result.updates_csv_path.open(newline="", encoding="utf-8") as handle:
         update_rows = list(csv.DictReader(handle))
     assert len(update_rows) == 1
+    assert list(update_rows[0]) == [
+        "update",
+        "environment_steps",
+        "wall_clock_seconds",
+        "samples",
+        "epochs",
+        "minibatches",
+        "minibatch_updates",
+        "actor_loss",
+        "value_loss",
+        "entropy_bonus",
+        "total_loss",
+        "grad_norm",
+        "actor_grad_norm",
+        "critic_grad_norm",
+        "approx_kl",
+        "clip_fraction",
+        "explained_variance",
+        "mean_reward",
+        "mean_return",
+        "mean_value",
+    ]
     assert update_rows[0]["environment_steps"] == "4"
     assert float(update_rows[0]["actor_loss"]) == pytest.approx(
         update.actor_loss
     )
+    for column in (
+        "actor_grad_norm",
+        "critic_grad_norm",
+        "approx_kl",
+        "clip_fraction",
+        "explained_variance",
+    ):
+        assert float(update_rows[0][column]) == pytest.approx(
+            getattr(update, column)
+        )
     assert "wall_clock_seconds" in update_rows[0]
     assert "mean_return" in update_rows[0]
 
@@ -538,6 +755,19 @@ def test_run_training_smoke_writes_checkpoint_logs_csv_and_learning_curve(
         assert "wall_clock_seconds" in row
 
 
+def test_explained_variance_matches_population_formula_and_constant_returns():
+    values = torch.tensor([1.0, 2.0, 3.0])
+    returns = torch.tensor([1.0, 2.0, 4.0])
+    expected = 1.0 - float(
+        (returns - values).var(correction=0) / returns.var(correction=0)
+    )
+    assert _explained_variance(values, returns) == pytest.approx(expected)
+    assert _explained_variance(values, values.clone()) == pytest.approx(1.0)
+    # Constant (and singleton) targets: defined finite sentinel 0.0.
+    assert _explained_variance(values, torch.full((3,), 2.0)) == 0.0
+    assert _explained_variance(torch.tensor([1.0]), torch.tensor([3.0])) == 0.0
+
+
 def test_run_training_is_reproducible_for_the_same_seed(tmp_path):
     first = run_tiny_training(tmp_path, name="first", seed=5)
     second = run_tiny_training(tmp_path, name="second", seed=5)
@@ -552,6 +782,11 @@ def test_run_training_is_reproducible_for_the_same_seed(tmp_path):
             record.entropy_bonus,
             record.total_loss,
             record.grad_norm,
+            record.actor_grad_norm,
+            record.critic_grad_norm,
+            record.approx_kl,
+            record.clip_fraction,
+            record.explained_variance,
             record.mean_reward,
             record.mean_return,
             record.mean_value,
@@ -632,6 +867,11 @@ def test_run_training_cuda_is_reproducible_for_same_seed(tmp_path):
             record.entropy_bonus,
             record.total_loss,
             record.grad_norm,
+            record.actor_grad_norm,
+            record.critic_grad_norm,
+            record.approx_kl,
+            record.clip_fraction,
+            record.explained_variance,
             record.mean_reward,
             record.mean_return,
             record.mean_value,

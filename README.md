@@ -142,6 +142,12 @@ Defaults are committed in `configs/training_default.yaml` and match `TrainingCon
 | Greedy validation cadence (steps) | `validation_interval_steps` | `20000` | `--validation-interval-steps` / `--validation-interval` |
 | Validation scenarios per check | `validation_scenario_count` | `30` | `--validation-scenarios` |
 | Validate before first update | `validate_at_start` | `true` | `--validate-at-start` / `--no-validate-at-start` |
+| Actor architecture | `actor_architecture` | `legacy` (also `ego`, `ego_directional`) | `--actor-architecture` |
+| Critic architecture | `critic_architecture` | `legacy` (also `summary`) | `--critic-architecture` |
+| Normalize advantages | `normalize_advantages` | `false` | `--normalize-advantages` / `--no-normalize-advantages` |
+| Separate gradient clipping | `separate_grad_clipping` | `false` | `--separate-grad-clipping` / `--no-separate-grad-clipping` |
+
+`configs/training_default.yaml` omits the last four settings (`actor_architecture`, `critic_architecture`, `normalize_advantages`, `separate_grad_clipping`); the `TrainingConfig` dataclass defaults shown above apply when they are absent, so no YAML change is needed to keep the committed defaults.
 
 `scripts/train.py` also takes `--config FILE`, `--device` (default `cuda`, required at ≥16 GB nominal VRAM for full runs; pass `--device cpu` or `--device mps` only with a tiny smoke-test step budget — full-budget CPU/MPS runs are rejected), and `--results-dir` / `--output-dir` (default `results/train_<preset>_seed_<seed>` when omitted).
 

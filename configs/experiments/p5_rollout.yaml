@@ -1,0 +1,24 @@
+# P5 longer rollouts, same batch size (issue #22, Part E). Single change vs
+# p0_control.yaml: num_envs 8 -> 4 and rollout_steps 64 -> 128, preserving
+# the 512-transition batch (4*128 = 8*64); epochs/minibatches unchanged.
+preset: default
+seed: 0
+total_environment_steps: 300000
+num_envs: 4
+rollout_steps: 128
+learning_rate: 0.0006
+discount: 0.99
+gae_lambda: 0.95
+clip_range: 0.2
+epochs: 4
+minibatches: 4
+entropy_coef: 0.01
+value_coef: 0.5
+max_grad_norm: 0.5
+normalize_advantages: false
+separate_grad_clipping: false
+validation_interval_steps: 20000
+validation_scenario_count: 30
+validate_at_start: true
+actor_architecture: legacy
+critic_architecture: legacy
