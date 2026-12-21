@@ -228,9 +228,7 @@ Train P1 (3 presets × seeds 0, 1, 2 on CUDA). The run directories are grouped
 per experiment as `results/p1_ego/<preset>_seed_<seed>/`, which is the layout
 `scripts/aggregate_campaign.py` expects (it also accepts `<preset>_seed<N>`;
 keep the experiment directory name `p1_ego` — the aggregator keys its
-accepted-candidate thresholds by that name). Build `results/p0_control/` the
-same way with `configs/experiments/p0_control.yaml` for the incumbent
-comparison in step 2:
+accepted-candidate thresholds by that name):
 
 ```bash
 mkdir -p results/console_logs
@@ -245,9 +243,29 @@ for preset in default hard_medium hard_large; do
 done
 ```
 
+Build the P0 incumbent campaign the same way, with
+`configs/experiments/p0_control.yaml` and the `results/p0_control/` layout,
+for the incumbent comparison in the aggregation step:
+
+```bash
+mkdir -p results/console_logs
+for preset in default hard_medium hard_large; do
+  for seed in 0 1 2; do
+    uv run python scripts/train.py \
+      --config configs/experiments/p0_control.yaml \
+      --preset "$preset" --seed "$seed" --device cuda \
+      --results-dir "results/p0_control/${preset}_seed_${seed}" \
+      > "results/console_logs/train_p0_${preset}_seed_${seed}.log" 2>&1
+  done
+done
+```
+
 Aggregate the validation campaign and decide Part F acceptance against the
 P0 incumbent (omit `--incumbent-dir` for candidate-only scores; only pass
-`--tests-passed` when the test suite actually passed):
+`--tests-passed` when the test suite actually passed). Part F is the
+acceptance protocol from issue #22: the deficit is the weighted shortfall
+against the Baseline explorer validation targets, and the safeguards are
+per-preset drop limits:
 
 ```bash
 uv run python scripts/aggregate_campaign.py \

@@ -190,7 +190,7 @@ After the legacy headline runs, a contract-clean campaign (issues #22/#23) teste
 
 > **Source flag, stated plainly:** every campaign percentage in the table below is sourced to the recorded campaign outcome in **issue #23** (verdicts corroborated by the closing comment on **issue #22**). These are issue-only figures: no campaign aggregate file for them is committed in this repository, so a reader cannot recompute them from committed artifacts alone (§8). The committed configs (`configs/experiments/{p0_control,p1_ego,p2_ego_directional,p3_advnorm,p4_gae,p6_critic_summary,p13_ego_advnorm}.yaml`) and aggregator (`scripts/aggregate_campaign.py`) are the means to regenerate them.
 
-For context, the Baseline explorer validation targets on the same 30 validation scenarios per preset are detection/coverage/completion of 78.9%/80.1%/70.0% (`default`), 90.7%/88.4%/73.3% (`hard_medium`), and 78.9%/75.9%/60.0% (`hard_large`).
+For context, the Baseline explorer validation targets on the same 30 validation scenarios per preset are detection/coverage/completion of 78.9%/80.1%/70.0% (`default`), 90.7%/88.4%/73.3% (`hard_medium`), and 78.9%/75.9%/60.0% (`hard_large`). Part F is the acceptance protocol from issue #22: the deficit is the weighted shortfall against the Baseline explorer validation targets, and the safeguards are per-preset drop limits.
 
 | Variant | `default` detection / coverage / completion % | `hard_medium` detection / coverage / completion % | `hard_large` detection / coverage / completion % | Part F verdict and reason |
 |---|---|---|---|---|
@@ -364,23 +364,23 @@ These are likely contributors, not proven isolated causes: no ablation in the he
 - exp-002 = greedy-only masking (crossing out illegal buttons only when acting); exp-003 = consistent masking in rollouts + PPO updates (crossing out illegal buttons the same way in training and acting). The comparison isolates **where** the mask is applied, not masking-vs-nothing.
 - **Confounds:** legacy (pre-P1-ego) architecture; the exp-001 learning-rate predecessor in the lineage (3e-4→6e-4); and the greedy-only predecessor (exp-002). Labelled validation, legacy architecture — not the headline policy.
 - **Collision caveat:** collision reductions under masking are partly **by construction** — illegal moves are crossed out before the policy chooses, so fewer collisions do not by themselves show learned collision avoidance.
-- Context: even masked exp-004 hard_large completion was **13.3%** vs BaselineExplorer **60.0%** (validation) — masking alone did not solve completion.
+- Context: even masked exp-004 hard_large completion was **13.3%** vs Baseline explorer **60.0%** (validation) — masking alone did not solve completion.
 - Source: issue #22 Part C historical validation, restated in issue #23.
 
 ## 10. Future work (in issue #23 order)
 
 Future work is ranked exactly as recorded in issue #23. In plain words first: the list starts with the one change that needs formal permission (crossing out illegal buttons consistently), then cheap ways to give the drone a better memory of where it has just been, and only then the more expensive or riskier ideas.
 
-**Ranked options, requiring separate approval where noted:**
+**Ranked options, each marked as needing specification approval:**
 
 1. **Consistent legal-move masking (needs spec approval first).** Crossing out illegal buttons — moves into a known wall, off the map, or into a currently occupied cell — the same way during training rollouts, PPO updates, and greedy use, instead of only at use time. This is the highest-value experiment in #23 *if* formally approved: it needs an amendment to the Part 2 specification, superseding ADR-0002, and matching updates to the README, methodology, report, evaluation docs, and policy-contract tests. Staying still and ordinary same-target conflicts stay as they are, and environment collision rules do not change. Until that approval exists, this report makes no headline masking claim (§9 reports only the historical out-of-contract side experiment, labelled out of contract).
-2. **Cheap memory inputs first:** previous displacement (where the drone has just moved from) and a short visit-recency history (which cells were visited recently), added before any GRU is considered. Private memory today records *that* a cell was seen, not *when*, so the actor cannot tell a just-traversed corridor from one observed long ago — the P2 oscillation in §3.3 (88.8% two-step reversals) is the recorded symptom this targets.
-3. **GRU / recurrent actor, only after the cheap inputs.** A recurrent actor that carries a hidden state over time is the expensive follow-up: sequence-aware PPO, episode resets, and hidden-state checkpointing. #23 ranks it after the cheap memory inputs, not instead of them.
-4. **Imitation pretraining, then PPO fine-tuning.** Pretrain on Baseline explorer demonstrations from training scenarios only, then fine-tune with PPO as now. Inference must never call the Baseline explorer (that would be a concealed hybrid, not a learned policy), and the demonstration cost must be documented.
-5. **Reward shaping / individual bonuses.** Plausible but riskier: a private novelty bonus can reward redundant exploration by the team. #23 ranks this only after masking and memory work.
-6. **Completion-aware checkpoint selection.** Revise the detection-first selection rule (§1.5, §6.3) so that finishing whole missions counts directly, while preserving the original selector for historical comparison. This needs a spec change and care against overfitting noisy completion counts on 30 validation scenarios; #23 records real misalignment (selected `hard_large` checkpoints completing fewer validation missions than final checkpoints, §6.3) but warns the counts are small.
+2. **Cheap memory inputs first (needs separate spec approval):** previous displacement (where the drone has just moved from) and a short visit-recency history (which cells were visited recently), added before any GRU is considered. Private memory today records *that* a cell was seen, not *when*, so the actor cannot tell a just-traversed corridor from one observed long ago — the P2 oscillation in §3.3 (88.8% two-step reversals) is the recorded symptom this targets.
+3. **GRU / recurrent actor, only after the cheap inputs (needs spec approval).** A recurrent actor that carries a hidden state over time is the expensive follow-up: sequence-aware PPO, episode resets, and hidden-state checkpointing. #23 ranks it after the cheap memory inputs, not instead of them.
+4. **Imitation pretraining, then PPO fine-tuning (needs separate spec approval).** Pretrain on Baseline explorer demonstrations from training scenarios only, then fine-tune with PPO as now. Inference must never call the Baseline explorer (that would be a concealed hybrid, not a learned policy), and the demonstration cost must be documented.
+5. **Reward shaping / individual bonuses (needs separate spec approval).** Plausible but riskier: a private novelty bonus can reward redundant exploration by the team. #23 ranks this only after masking and memory work.
+6. **Completion-aware checkpoint selection (needs spec approval).** Revise the detection-first selection rule (§1.5, §6.3) so that finishing whole missions counts directly, while preserving the original selector for historical comparison. This needs a spec change and care against overfitting noisy completion counts on 30 validation scenarios; #23 records real misalignment (selected `hard_large` checkpoints completing fewer validation missions than final checkpoints, §6.3) but warns the counts are small.
 
-**Within-rules options (listed separately — no spec extension needed):**
+**Within-rules options (listed separately — needs no approval; no spec extension needed):**
 
 - **Decompose P3 on P1:** run P1 + advantage normalization only, and P1 + separate clipping only, because the P1+P3 combination changed two mechanisms at once (§3.3) and its completion losses need isolating.
 - **Larger egocentric crop:** try a larger crop (21×21) before widening the ego branch further, versioning the architecture so old checkpoints stay loadable.
