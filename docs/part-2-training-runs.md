@@ -209,7 +209,7 @@ validation episodes, so it is undefined/NaN there). Selected validation means
 ## P1 campaign reproduction commands
 
 The contract-clean campaign in issues #22/#23 (reported in
-`docs/part-2-report.md` §3.3 and §5.5) is reproduced with the committed
+`docs/semester-project-report.md` §3.3 and §5.5) is reproduced with the committed
 experiment configs and scripts below. **Honest source note:** the recorded
 campaign percentages exist only in issues #22/#23 — no campaign aggregate
 artifact is committed in this repository — so rerunning these commands

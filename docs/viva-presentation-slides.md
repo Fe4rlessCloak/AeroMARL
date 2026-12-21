@@ -1,13 +1,13 @@
-# AeroMARL Part 2 — slide deck (plain-language outline)
+# AeroMARL viva presentation slides (plain-language outline)
 
-This markdown is a faithful plain outline of the committed deck `docs/part-2-slides.pptx` (16 slides, 16:9), rewritten for ticket #36. The pptx is the deck; this file follows it slide by slide — visible text first, then the visual, then the speaker notes exactly as stored in the pptx.
+This markdown is a faithful plain outline of the committed deck `docs/viva-presentation-slides.pptx` (16 slides, 16:9), rewritten for ticket #36. The pptx is the deck; this file follows it slide by slide — visible text first, then the visual, then the speaker notes exactly as stored in the pptx.
 
 ## Assets and sources
 
-- GIF 1 (slides 3): `docs/assets/gif1-baseline-16x16-seed85.gif` — a real Baseline episode rendered with the repo runner/render pattern (`AeroMARLEnv` + `BaselineExplorer` + `render_gif`, frontier overlay on, 7 fps): 16×16 map, wall density 0.15, **2 drones, 4 survivors, sensor radius 2** (5×5 window), step limit 200, seed 85 → 88 steps, 4/4 survivors found, coverage 100%, 1 collision, 89 frames. It is labelled **default-like, not the exact default preset**: scanning true-default seeds 0–599 found no episode of 80–199 steps (episodes finish by about 62 steps or run to the 200 cap), so the smaller sensor and the 2-drone/4-survivor counts were chosen for a clean, watchable long search. The slide caption and speaker notes say this openly.
-- GIF 2 (slide 6): `docs/assets/gif2-baseline-hard-large-seed99.gif` — same rendering pattern, `hard_large` preset (24×24, wall density 0.20, 4 drones, 6 survivors, sensor radius 2, step limit 150), seed 99 → 101 steps, 6/6 found, coverage 96.3%, 8 collisions, 102 frames.
-- Chart 1 (slide 10, campaign validation detection on `hard_large` + 78.9% baseline target), chart 2 (slide 12, held-out test detection: baseline vs legacy learned vs P1 candidate) and chart 3 (slide 13, `hard_large` completion, validation + test-derived): generated with matplotlib from the tables in `docs/part-2-report.md` (§3.3 campaign recorded in issues #22/#23; §5 held-out tables and §5.5 P1 candidate; §5.3/§6.3 excluded counts for test-derived completion). Each chart carries its own source note. No figures were invented: P1 is labelled an accepted **candidate, not the documented default** everywhere, and no P1 test completion figure is shown because none is published.
-- Numbers source for everything else: `docs/part-2-report.md`, with Part 1 facts from `docs/specs/part-1-world-and-baseline.md` and `configs/default.yaml`.
+- GIF 1 (slides 3): `docs/viva-slides-assets/baseline-episode-16x16-frontier.gif` — a real Baseline episode rendered with the repo runner/render pattern (`AeroMARLEnv` + `BaselineExplorer` + `render_gif`, frontier overlay on, 7 fps): 16×16 map, wall density 0.15, **2 drones, 4 survivors, sensor radius 2** (5×5 window), step limit 200, seed 85 → 88 steps, 4/4 survivors found, coverage 100%, 1 collision, 89 frames. It is labelled **default-like, not the exact default preset**: scanning true-default seeds 0–599 found no episode of 80–199 steps (episodes finish by about 62 steps or run to the 200 cap), so the smaller sensor and the 2-drone/4-survivor counts were chosen for a clean, watchable long search. The slide caption and speaker notes say this openly.
+- GIF 2 (slide 6): `docs/viva-slides-assets/baseline-episode-hard-large-frontier.gif` — same rendering pattern, `hard_large` preset (24×24, wall density 0.20, 4 drones, 6 survivors, sensor radius 2, step limit 150), seed 99 → 101 steps, 6/6 found, coverage 96.3%, 8 collisions, 102 frames.
+- Chart 1 (slide 10, campaign validation detection on `hard_large` + 78.9% baseline target), chart 2 (slide 12, held-out test detection: baseline vs legacy learned vs P1 candidate) and chart 3 (slide 13, `hard_large` completion, validation + test-derived): generated with matplotlib from the tables in `docs/semester-project-report.md` (§3.3 campaign recorded in issues #22/#23; §5 held-out tables and §5.5 P1 candidate; §5.3/§6.3 excluded counts for test-derived completion). Each chart carries its own source note. No figures were invented: P1 is labelled an accepted **candidate, not the documented default** everywhere, and no P1 test completion figure is shown because none is published.
+- Numbers source for everything else: `docs/semester-project-report.md`, with Part 1 facts from `docs/specs/part-1-world-and-baseline.md` and `configs/default.yaml`.
 - Side-experiment numbers (slide 14) are validation-split, legacy-architecture figures recorded in issue #22 Part C / restated in #23, labelled out-of-contract on the slide with the collision caveat.
 
 ---
@@ -52,7 +52,7 @@ This markdown is a faithful plain outline of the committed deck `docs/part-2-sli
 - •  Dashed lines = routes planned right now.
 - Real Baseline episode: 16×16 map, 2 drones, 4 survivors, small 5×5 sensor (radius 2), seed 85 — 88 steps, all 4 survivors found. Dashed lines = planned routes. Generated with the repo runner/render pattern (frontier overlay on).
 
-**Visual:** embedded GIF `docs/assets/gif1-baseline-16x16-seed85.gif` (89 frames, 88 steps, frontier-path overlay on, ~7 fps).
+**Visual:** embedded GIF `docs/viva-slides-assets/baseline-episode-16x16-frontier.gif` (89 frames, 88 steps, frontier-path overlay on, ~7 fps).
 
 **Speaker notes:** Watch the drones spread out. This is a real Baseline episode, not a drawing: 16x16, wall density 0.15, 2 drones, 4 survivors, sensor radius 2 (5x5 window), step limit 200, seed 85, 88 steps, 4/4 survivors found, coverage 100%, 1 collision. Notes and markdown state plainly why this is default-like rather than the exact default preset. Why not the exact default preset? We scanned true-default seeds 0-599 and found no episode lasting 80-199 steps: they finish by about 62 steps or run to the 200 cap. So this default-like 16x16 film uses the smaller 5x5 sensor from the harder presets and 2 drones / 4 survivors, chosen for a clean long search you can actually watch. The legend is in the film itself.
 
@@ -105,7 +105,7 @@ This markdown is a faithful plain outline of the committed deck `docs/part-2-sli
 - •  Take one step, look again, plan again.
 - Real Baseline episode: big map (hard_large) 24×24, 4 drones, 6 survivors, 5×5 sensor, seed 99 — 101 steps, all 6 survivors found. Dashed lines and diamond markers = planned routes to frontiers.
 
-**Visual:** embedded GIF `docs/assets/gif2-baseline-hard-large-seed99.gif` (102 frames, 101 steps, frontier-path overlay on, ~7 fps).
+**Visual:** embedded GIF `docs/viva-slides-assets/baseline-episode-hard-large-frontier.gif` (102 frames, 101 steps, frontier-path overlay on, ~7 fps).
 
 **Speaker notes:** Frontier in plain words: the edge of the known map — the drone has seen the square but not what lies just beyond it, so walking there reveals new ground. The planner checks routes layer by layer (breadth-first search) over squares that drone knows are open, in its own notebook only, then takes the first step. This big-map film is a real episode: hard_large preset: 24x24, wall density 0.20, 4 drones, 6 survivors, sensor radius 2, step limit 150, seed 99, 101 steps, 6/6 found, coverage 96.3%, 8 collisions. Remember these dashed routes — Part 2 drones must search without ever being given a planner like this.
 
@@ -160,7 +160,7 @@ This markdown is a faithful plain outline of the committed deck `docs/part-2-sli
 - PRACTICE / (training maps) / drones learn here
 - MOCK EXAM / (validation: 30 maps) / pick the saved version
 - FINAL EXAM / (test: 100 maps) / final score only
-- Test maps were never used for training or for picking the saved version. They were evaluated historically for earlier versions — disclosed, not hidden.  ·  Source: docs/part-2-report.md §4.
+- Test maps were never used for training or for picking the saved version. They were evaluated historically for earlier versions — disclosed, not hidden.  ·  Source: docs/semester-project-report.md §4.
 
 **Visual:** three diagram boxes — PRACTICE / MOCK EXAM / FINAL EXAM (in the slide text below), plus the small-print disclosure line.
 
@@ -174,7 +174,7 @@ This markdown is a faithful plain outline of the committed deck `docs/part-2-sli
 
 - P1 (close-up view) rose 33.9% → 54.4% — still well below the 78.9% baseline target.
 
-**Visual:** embedded chart `docs/assets/chart1-campaign-hard-large-detection.png`.
+**Visual:** embedded chart `docs/viva-slides-assets/chart-campaign-hard-large-detection.png`.
 
 **Speaker notes:** Validation means mock-exam maps only: 30 maps, three training runs each, 300,000 steps per run, one change at a time from the P0 control. P1 adds a 15x15 close-up cut from the drone's own notebook, centred on the drone. P1 is the accepted candidate, not the documented default. Source: report section 3.3, recorded in issues 22 and 23. The best bar, P1+P3 at 60.0%, was still rejected — slide 11 says why.
 
@@ -202,7 +202,7 @@ This markdown is a faithful plain outline of the committed deck `docs/part-2-sli
 
 - Legacy learned matches the planner only on the small map. P1 candidate is closer, still behind on the big map.
 
-**Visual:** embedded chart `docs/assets/chart2-heldout-detection.png` (disclosure printed on the chart).
+**Visual:** embedded chart `docs/viva-slides-assets/chart-heldout-test-detection.png` (disclosure printed on the chart).
 
 **Speaker notes:** Held-out means final-exam maps the training never used: 100 maps per size. Detection only on this chart: small map baseline 79.7%, legacy learned 78.4%, P1 candidate 79.1%; medium 77.2%, 50.9%, 77.2%; big 79.2%, 34.7%, 53.8%. Legacy learned is the headline (the documented default); P1 is second and labelled a candidate, not the default. For coverage, P1 scored 80.3%, 77.1%, 59.2% against baseline 79.7%, 75.5%, 77.3% — at or above baseline on small and medium maps, well below on the big map. The historical-use disclosure is printed on the chart and slide 9.
 
@@ -215,7 +215,7 @@ This markdown is a faithful plain outline of the committed deck `docs/part-2-sli
 - •  Finding most survivors is not finishing — everyone must be found.
 - •  Our snapshot-picking rule never rewarded finishing whole missions.
 
-**Visual:** embedded chart `docs/assets/chart3-completion-hard-large.png`.
+**Visual:** embedded chart `docs/viva-slides-assets/chart-hard-large-completion-gap.png`.
 
 **Speaker notes:** Two likely causes, stated plainly. One: the learned rule-book reacts step-by-step, while the planner works out a whole route to the frontier — on a big map reacting wastes steps. Two: snapshots are picked by survivors-found first, so a snapshot can win while rarely finishing. No P1 test completion figure is published, so the chart shows none — the validation bars on the left already show the gap honestly.
 

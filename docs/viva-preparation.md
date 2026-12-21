@@ -82,7 +82,7 @@ Every step, each drone does exactly this:
 3. It takes the first "left" step only. Now it sees new cells, updates its notebook, and re-plans — perhaps a closer frontier has appeared, or the route changed.
 4. Repeating this, it keeps expanding the edge of its known map until no frontier remains.
 
-![Baseline explorer playback: dashed lines show each drone's planned route to its nearest frontier](viva-assets/baseline-frontier.gif)
+![Baseline explorer playback: dashed lines show each drone's planned route to its nearest frontier](viva-preparation-assets/baseline-episode-frontier.gif)
 
 *One generated baseline episode (seed 18, 20×20 map, 4 drones, 5 survivors, sensor radius 2, step limit 100): the explorer found 5/5 survivors in 64 steps. The dashed lines are its planned routes to the nearest frontier, redrawn every step. This is a single illustrative episode, not an average result.*
 
@@ -147,9 +147,9 @@ After the first learned policy (the **legacy** policy — see Section 10), we ra
 
 For scale, the hand-written Baseline explorer's mock-exam targets are `default` 78.9% / 80.1% / 70.0%, `hard_medium` 90.7% / 88.4% / 73.3%, and `hard_large` 78.9% / 75.9% / 60.0%.
 
-![Campaign results on the large map](viva-assets/campaign-hard-large-detection.png)
+![Campaign results on the large map](viva-preparation-assets/campaign-hard-large-detection.png)
 
-*Figure: survivors found on the large map (`hard_large`, mock-exam maps). P1 lifts detection from 33.9% (P0) to 54.4%, coverage from 41.6% to 57.8%, and completion from 0.0% to 8.9% — still far below the Baseline explorer target of 78.9% / 75.9% / 60.0%. Campaign percentages are as recorded for issues #22/#23 (see `docs/part-2-report.md` section 3.3).*
+*Figure: survivors found on the large map (`hard_large`, mock-exam maps). P1 lifts detection from 33.9% (P0) to 54.4%, coverage from 41.6% to 57.8%, and completion from 0.0% to 8.9% — still far below the Baseline explorer target of 78.9% / 75.9% / 60.0%. Campaign percentages are as recorded for issues #22/#23 (see `docs/semester-project-report.md` section 3.3).*
 
 What each variant taught us, in plain words:
 
@@ -165,7 +165,7 @@ What each variant taught us, in plain words:
 
 On the final-exam maps (100 per preset), the **legacy documented-default learned policy is the HEADLINE result** — it is the documented default, so its numbers lead. The **P1 ego candidate is reported second and labelled**: it is **not the documented default**, and adopting it would be a separate decision. P1's test figures cover detection and coverage only — no P1 test completion figure was published, so none is shown or invented anywhere in this document.
 
-![Held-out test detection: baseline vs legacy headline vs P1 candidate](viva-assets/test-detection-baseline-legacy-p1.png)
+![Held-out test detection: baseline vs legacy headline vs P1 candidate](viva-preparation-assets/test-detection-baseline-legacy-p1.png)
 
 *Figure: survivors found on held-out final-exam maps. Legacy headline vs Baseline explorer: `default` 0.784 vs 0.797, `hard_medium` 0.509 vs 0.772, `hard_large` 0.347 vs 0.792. P1 (candidate): .791, .772, .538.*
 
@@ -189,7 +189,7 @@ Read the results plainly:
 2. P1 is closer — it matches the baseline on `hard_medium` detection (.772 vs 0.772) and beats it on coverage there (.771 vs 0.755) — but the headline criteria against the baseline are still not met overall, most sharply on `hard_large` (detection .538 vs 0.792, a gap of 25.4 points).
 3. The one clear learned strength is safety: collisions per episode fall to roughly a quarter of the baseline's on every preset (e.g. `hard_large` 67.80 vs 283.01). But low collisions alone did not become better searching — unfinished episodes and wasted re-looking (redundant exploration) were higher.
 
-![The completion gap on held-out test maps](viva-assets/test-completion-gap.png)
+![The completion gap on held-out test maps](viva-preparation-assets/test-completion-gap.png)
 
 *Figure: missions finished with every survivor found, on held-out final-exam maps, derived from the unfinished counts in the table above (finished = total − unfinished). On `hard_large` the legacy headline finished 3 of 300 episodes, versus the Baseline explorer's 53 of 100. There is no P1 bar because issue #23 does not publish P1's own test completion figure.*
 
@@ -298,4 +298,4 @@ Then stop. If pressed on the side experiment: it is out of contract, on the lega
 | **Detection / coverage / completion** | Share of survivors found / share of open cells seen / finishing a mission with everyone found. |
 | **Held-out test** | Final-exam maps (seeds 10000–10099) never used for training or selection; historically evaluated, disclosed. |
 
-*Every figure in this document is taken from `docs/part-2-report.md` and `docs/part-2-slides.md` on this branch (campaign and P1 figures as recorded in issues #22/#23, as flagged there); Part 1 facts are from `docs/specs/part-1-world-and-baseline.md` and `README.md`. Completion percentages marked "derived" are computed as 1 − (unfinished ÷ total) from the report's excluded counts.*
+*Every figure in this document is taken from `docs/semester-project-report.md` and `docs/viva-presentation-slides.md` on this branch (campaign and P1 figures as recorded in issues #22/#23, as flagged there); Part 1 facts are from `docs/specs/part-1-world-and-baseline.md` and `README.md`. Completion percentages marked "derived" are computed as 1 − (unfinished ÷ total) from the report's excluded counts.*

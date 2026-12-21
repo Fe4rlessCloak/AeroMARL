@@ -21,7 +21,7 @@ Cooperative drone swarm search and rescue simulation: a configurable, seeded 2D 
 - **Checkpoints and metadata** (`src/aeromarl/checkpoint.py`): weights, architecture, environment/training configuration, preset, training seed, code commit, device, environment steps, and wall-clock time, with compatibility validation on load and device transfer.
 - **Evaluation presets and comparison harness** (`src/aeromarl/presets.py`, `src/aeromarl/evaluation.py`, `src/aeromarl/final_evaluation.py`): three fixed presets, disjoint train/validation/test seed ranges, three training seeds per preset, 100 test scenarios per preset per method (never used for training, tuning, or checkpoint selection; previously evaluated historically for earlier policies, so not pristine/never-seen), all five metrics as mean ± standard deviation, excluded episode counts, and training-seed variability plots.
 - **Learned-policy playback** (`src/aeromarl/playback.py`, `scripts/run_learned_playback.py`): loads a checkpoint, runs its greedy policy for a preset/seed, writes a GIF without the baseline-only frontier-path overlay, and writes a metrics JSON file.
-- **Documentation deliverables**: this README, [`docs/rl-primer.md`](docs/rl-primer.md), [`docs/part-2-report.md`](docs/part-2-report.md), [`docs/part-2-slides.md`](docs/part-2-slides.md), [`docs/part-2-training-runs.md`](docs/part-2-training-runs.md), [`docs/part-2-evaluation.md`](docs/part-2-evaluation.md), and [`docs/adr/0002-mappo-pytorch.md`](docs/adr/0002-mappo-pytorch.md).
+- **Documentation deliverables**: this README, [`docs/rl-primer.md`](docs/rl-primer.md), [`docs/semester-project-report.md`](docs/semester-project-report.md), [`docs/viva-presentation-slides.md`](docs/viva-presentation-slides.md), [`docs/part-2-training-runs.md`](docs/part-2-training-runs.md), [`docs/part-2-evaluation.md`](docs/part-2-evaluation.md), and [`docs/adr/0002-mappo-pytorch.md`](docs/adr/0002-mappo-pytorch.md).
 
 ## Setup with uv
 
@@ -267,7 +267,7 @@ results/final_evaluation/
     └── overview_comparison.png             # all presets: baseline vs learned seed mean
 ```
 
-Recorded results are summarised in [`docs/part-2-evaluation.md`](docs/part-2-evaluation.md) and analysed in [`docs/part-2-report.md`](docs/part-2-report.md). Headline finding: learned policies use far fewer collisions and trail the baseline explorer on held-out survivor detection on all presets; on coverage they trail on `hard_medium` and `hard_large` but are at approximate parity on `default` (learned 0.799 vs baseline 0.797). In `hard_large`, training seed 0 completed zero held-out test missions (mission efficiency `n/a`) and seed 1 completed exactly one test mission (scenario 10071, in 10 steps), so the training-seed aggregate for mission efficiency uses the finite seeds (1 and 2) only; separately, seeds 0 and 1 each completed zero *validation* missions during training-time checkpoint selection.
+Recorded results are summarised in [`docs/part-2-evaluation.md`](docs/part-2-evaluation.md) and analysed in [`docs/semester-project-report.md`](docs/semester-project-report.md). Headline finding: learned policies use far fewer collisions and trail the baseline explorer on held-out survivor detection on all presets; on coverage they trail on `hard_medium` and `hard_large` but are at approximate parity on `default` (learned 0.799 vs baseline 0.797). In `hard_large`, training seed 0 completed zero held-out test missions (mission efficiency `n/a`) and seed 1 completed exactly one test mission (scenario 10071, in 10 steps), so the training-seed aggregate for mission efficiency uses the finite seeds (1 and 2) only; separately, seeds 0 and 1 each completed zero *validation* missions during training-time checkpoint selection.
 
 ## Part 2 learned-policy playback
 
@@ -379,8 +379,8 @@ docs/                            Specs, ADRs, RL primer, report, slides, analysi
 - [`docs/rl-primer.md`](docs/rl-primer.md) — accessible RL primer for the learning method
 - [`docs/part-2-training-runs.md`](docs/part-2-training-runs.md) — benchmark, budget rationale, recorded training runs
 - [`docs/part-2-evaluation.md`](docs/part-2-evaluation.md) — held-out evaluation protocol and recorded tables
-- [`docs/part-2-report.md`](docs/part-2-report.md) — report-ready analysis
-- [`docs/part-2-slides.md`](docs/part-2-slides.md) — slide-by-slide presentation material
+- [`docs/semester-project-report.md`](docs/semester-project-report.md) — report-ready analysis
+- [`docs/viva-presentation-slides.md`](docs/viva-presentation-slides.md) — slide-by-slide presentation material
 - [`docs/adr/0001-custom-simulator-and-uv.md`](docs/adr/0001-custom-simulator-and-uv.md) — custom simulator and uv
 - [`docs/adr/0002-mappo-pytorch.md`](docs/adr/0002-mappo-pytorch.md) — MAPPO-style PPO in PyTorch
 
