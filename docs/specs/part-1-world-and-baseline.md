@@ -1,6 +1,6 @@
 # Part 1 Spec — World, Baseline Explorer, and Measurements
 
-**Status:** Agreed. This spec covers the first build stage of AeroMARL only: the simulated world, a hand-written non-learning baseline explorer, measurements, and playback. Learning (PPO / MARL training) is Part 2 and is out of scope here.
+**Status:** Agreed. This spec covers the first build stage of AeroMARL only: the simulated world, a hand-written non-learning baseline explorer, measurements, and playback. Learning (PPO / MARL training) is Part 2; it is implemented in the current repository and documented in [`README.md`](../../README.md) and [`docs/part-2-report.md`](../part-2-report.md).
 
 Related docs: [`GLOSSARY.md`](../../GLOSSARY.md) (canonical terms) and [`docs/adr/0001-custom-simulator-and-uv.md`](../adr/0001-custom-simulator-and-uv.md).
 
@@ -48,7 +48,7 @@ Part 1 is done when `uv run pytest` passes and `uv run python scripts/run_demo.p
 - **Covered cell**: an open cell that has been inside at least one drone's sensor window at least once in the episode. **Coverage** = covered open cells / all open cells.
 - At reset, each drone's starting sensor window is applied to coverage and to its private memory; no reward is given at reset.
 - **Private memory**: each drone keeps its own record of the cells it has seen (wall/open) and its own position, updated from its own sensor window at every observation. Maps/memory are not shared between drones by default. The simulator tracks full ground truth only for scoring and rendering.
-- For Part 2 compatibility, the environment exposes per-drone observation pieces: own position, the current 7 × 7 local sensor snapshot, and the drone's private memory map. The exact neural-network input encoding is a Part 2 decision.
+- For Part 2 compatibility, the environment exposes per-drone observation pieces: own position, the current 7 × 7 local sensor snapshot, and the drone's private memory map. The exact neural-network input encoding was fixed in Part 2 on top of these pieces (see [`docs/part-2-report.md`](../part-2-report.md), Section 1.2).
 
 ## 5. Episode End and Team Reward
 
@@ -58,7 +58,7 @@ Part 1 is done when `uv run pytest` passes and `uv run python scripts/run_demo.p
   - **+0.1** for each open cell covered for the first time by the team (first time only; not paid at reset),
   - **−0.01** per step,
   - **−0.5** per collision.
-- Default weights are configurable and may be tuned in Part 2.
+- Default weights are configurable; Part 2 training left these default weights unchanged (no reward shaping).
 
 ## 6. Baseline Explorer (Non-Learning)
 
@@ -84,7 +84,7 @@ All metrics are computed per episode and summarised over test episodes as **mean
    Lower is better (0% means every look hit a never-before-covered cell; retracing or standing still raises it). Walls are not searchable territory and are excluded from the observation count.
 5. **Safety and reliability** — **collision frequency** = average number of collisions per episode (lower is better); **reliability/variation** = standard deviation of each metric across episodes, reported with every mean.
 
-**Default-config note:** on the default 16 × 16 map with a 7 × 7 sensor and a 200-step cap, a competent explorer will usually find all survivors early and end the episode, so detection rate and coverage can sit near 100%. The remaining metrics (steps to finish, redundant exploration, collisions) still separate policies. Part 2 will fix a stricter mission budget and include harder map configurations (e.g. larger map, smaller sensor window, tighter budget) once the baseline's actual step counts are measured; test scenarios will never be adjusted to favour a method.
+**Default-config note:** on the default 16 × 16 map with a 7 × 7 sensor and a 200-step cap, a competent explorer will usually find all survivors early and end the episode, so detection rate and coverage can sit near 100%. The remaining metrics (steps to finish, redundant exploration, collisions) still separate policies. Part 2 implemented that stricter/harder direction as evaluation presets — `hard_medium` (20 × 20, wall density 0.15, 4 drones, 5 survivors, sensor radius 2, step limit 100) and `hard_large` (24 × 24, wall density 0.20, 4 drones, 6 survivors, sensor radius 2, step limit 150) — alongside `default`; test scenarios were not adjusted to favour a method.
 
 ## 8. Playback
 
@@ -137,10 +137,25 @@ All metrics are computed per episode and summarised over test episodes as **mean
 - Playback: GIF file is produced and non-empty.
 - Config: CLI overrides change settings as expected.
 
-## 11. Out of Scope for Part 1 (Deferred to Part 2)
+## 11. Out of Scope for Part 1
+
+This section is kept in two parts so that Part 2 additions are not confused with still-deferred ideas.
+
+### 11.1 Deferred beyond Part 1, implemented in Part 2
+
+These items were out of scope *for Part 1* and are now implemented in the Part 2 repository code and documentation:
 
 - PPO implementation, actor–critic networks, GAE, training loop, checkpoints.
-- Learned cooperative policy and parameter-sharing MARL setup.
-- Evaluation protocol details: train/test seed separation, number of training seeds, mission budgets, harder map presets, learning curves, baseline-vs-learned comparisons.
+- Learned cooperative policy and parameter-sharing MAPPO-style MARL setup.
+- Evaluation protocol details: train/validation/test seed separation, number of training seeds, mission budgets, harder map presets (`hard_medium`, `hard_large`), learning curves, baseline-vs-learned comparisons.
 - RL primer / report / slide deliverables.
-- Future extensions mentioned in the proposal (inter-drone communication, line-of-sight sensing, battery limits, larger swarms) — not required for Part 1.
+
+### 11.2 Still out of scope after Part 2 (future extensions, not implemented in Part 2)
+
+The following proposal extensions were **not** implemented in Part 2; listing them here does not claim otherwise:
+
+- Inter-drone communication — actors share no messages.
+- Shared team memory for actors — each actor sees only its own private memory; the centralized critic's global state is training-only and is not shared actor memory at execution.
+- Line-of-sight sensing — the sensor window remains the simple proximity scanner of Section 4 (walls do not block it).
+- Battery limits — there is no per-drone battery state or limit; episodes are bounded only by the step limit.
+- Larger swarms — Part 2 evaluated the configured 3–4-drone presets only; scaling to larger swarms beyond those presets remains future work.

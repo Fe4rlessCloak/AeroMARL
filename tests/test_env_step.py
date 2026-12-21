@@ -11,6 +11,58 @@ def make_env(**overrides):
     return AeroMARLEnv(load_config(overrides={**overrides, "rewards": rewards}))
 
 
+def test_env_snapshot_and_restore_replays_from_snapshot_state():
+    scenario = Scenario(
+        map=open_map(4),
+        drone_starts=[(0, 0)],
+        survivor_cells=[(3, 3)],
+    )
+    env = make_env(sensor_radius=1)
+    env.reset(seed=7, scenario=scenario)
+
+    snapshot = env.snapshot()
+    start_positions = list(env.drone_positions)
+    start_covered = env.covered.copy()
+    start_memories = [memory.copy() for memory in env.memories]
+    first_observations, first_rewards, _, first_info = env.step(["down"])
+    assert env.drone_positions == [(1, 0)]
+    assert env.steps == 1
+
+    env.restore(snapshot)
+
+    assert env.drone_positions == start_positions
+    assert env.steps == 0
+    assert env.collisions == 0
+    assert env.drone_collisions == [0]
+    assert env.found_survivors == set()
+    assert env.done is False
+    assert env.seed == 7
+    assert np.array_equal(env.covered, start_covered)
+    for memory, expected in zip(env.memories, start_memories):
+        assert np.array_equal(memory, expected)
+
+    # The snapshot is not aliased to live state: a second restore after
+    # stepping again returns to the same state and replay is identical.
+    replay_observations, replay_rewards, _, replay_info = env.step(["down"])
+    env.restore(snapshot)
+    assert env.steps == 0
+    assert np.array_equal(replay_observations[0]["memory"], first_observations[0]["memory"])
+    assert np.array_equal(replay_observations[0]["sensor"], first_observations[0]["sensor"])
+    assert replay_rewards == pytest.approx(first_rewards)
+    assert replay_info["steps"] == first_info["steps"] == 1
+    assert replay_info["covered_open_cells"] == first_info["covered_open_cells"]
+
+
+def test_env_restore_rejects_non_snapshot_values():
+    env = make_env(sensor_radius=1)
+    env.reset(seed=7, scenario=Scenario(
+        map=open_map(3), drone_starts=[(0, 0)], survivor_cells=[(2, 2)]
+    ))
+
+    with pytest.raises(TypeError):
+        env.restore({"steps": 99})
+
+
 def test_step_moves_drones_advances_clock_and_pays_step_cost():
     scenario = Scenario(
         map=open_map(4),

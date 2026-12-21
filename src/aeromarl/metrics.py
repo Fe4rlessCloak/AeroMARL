@@ -10,7 +10,7 @@ mean and population standard deviation across episodes.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from typing import Sequence
 
 from aeromarl.runner import EpisodeResult
@@ -65,6 +65,13 @@ class MetricsSummary:
     mission_efficiency: MetricSummary
     redundant_exploration: MetricSummary
     collision_frequency: MetricSummary
+
+
+METRIC_NAMES: tuple[str, ...] = tuple(
+    field.name
+    for field in fields(MetricsSummary)
+    if field.name not in {"episode_count", "excluded_episode_count"}
+)
 
 
 def _summarize_values(values: Sequence[float]) -> MetricSummary:
@@ -153,4 +160,28 @@ def summarize_episodes(results: Sequence[EpisodeResult]) -> MetricsSummary:
 
     return summarize_metrics(
         [compute_episode_metrics(result) for result in results]
+    )
+
+
+def format_metrics(metrics: EpisodeMetrics) -> str:
+    """Render the five per-episode metrics as the demo/playback text lines.
+
+    This is the single formatter shared by ``scripts/run_demo.py`` and
+    ``scripts/run_learned_playback.py`` so their printed output stays
+    identical.
+    """
+
+    if metrics.mission_efficiency is None:
+        efficiency = "not completed (all survivors not found)"
+    else:
+        unit = "step" if metrics.mission_efficiency == 1 else "steps"
+        efficiency = f"{metrics.mission_efficiency} {unit}"
+    return "\n".join(
+        [
+            f"Survivor detection rate: {metrics.survivor_detection_rate:.3f}",
+            f"Exploration coverage: {metrics.exploration_coverage:.3f}",
+            f"Mission efficiency: {efficiency}",
+            f"Redundant exploration: {metrics.redundant_exploration:.3f}",
+            f"Collision frequency: {float(metrics.collision_frequency):.3f}",
+        ]
     )
