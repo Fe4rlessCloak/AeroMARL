@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AeroMARL viva preparation</title>
+<style>
+:root{--ink:#1a2733;--muted:#55636f;--accent:#1b7a5c;--line:#c9d4dd;--bg:#f4f7f9}
+*{box-sizing:border-box}
+body{font-family:Georgia,'Times New Roman',serif;font-size:11.5pt;line-height:1.55;color:var(--ink);max-width:840px;margin:0 auto;padding:2.2rem 1.4rem 3rem;background:#fff}
+header.cover{text-align:center;border-bottom:3px double var(--accent);padding-bottom:1.4rem;margin-bottom:1.8rem}
+header.cover h1{font-family:Helvetica,Arial,sans-serif;font-size:26pt;line-height:1.25;margin:.2rem 0 .8rem}
+header.cover p{margin:0;color:var(--muted);font-size:12pt;line-height:1.7}
+h2{font-family:Helvetica,Arial,sans-serif;font-size:16pt;color:var(--accent);border-bottom:1px solid var(--line);padding-bottom:.3rem;margin:2.2rem 0 .8rem;break-after:avoid}
+p{margin:.55rem 0}
+ol,ul{margin:.5rem 0 .9rem;padding-left:1.6rem}
+li{margin:.35rem 0}
+strong{color:#10202e}
+code{font-family:ui-monospace,Menlo,monospace;font-size:.92em;background:var(--bg);padding:.05em .3em;border-radius:3px}
+table{border-collapse:collapse;width:100%;margin:1rem 0;font-size:10.5pt;font-family:Helvetica,Arial,sans-serif}
+th,td{border:1px solid var(--line);padding:.45rem .6rem;text-align:left;vertical-align:top}
+th{background:var(--bg)}
+figure{margin:1.2rem 0;text-align:center}
+figure img{max-width:min(100%,720px);height:auto;border:1px solid var(--line);border-radius:4px}
+p.caption,figure+p{font-size:10pt;color:var(--muted);font-style:italic;margin-top:.2rem}
+a{color:var(--accent)}
+@media print{
+ body{max-width:none;padding:0;font-size:11pt}
+ h2{break-before:page}
+ header.cover~h2:first-of-type{break-before:auto}
+ a{color:inherit;text-decoration:none}
+ figure img{border:none}
+}
+@page{margin:1.8cm}
+</style>
+</head>
+<body>
+<header class="cover">
+<h1>AeroMARL viva preparation: learning drone search, step by step</h1>
+<p class="cover-meta">Machine Learning semester project<br>Abdullah Faisal (FA24-BCS-006) and Hashaam Sargaana (FA24-BCS-047)<br>22nd December 2026<br>COMSATS University Islamabad</p>
+<p class="cover-meta"><em>How to use this document: read it top to bottom once. Each numbered section adds one idea. Plain words come first; the formal term is glossed once, in brackets, the first time it appears. You need no reinforcement-learning knowledge to start.</em></p>
+</header>
+<h2>1. The story in one paragraph</h2>
+<p>A team of drones searches a square map for hidden survivors. No drone can see the whole map, talk to the others, or share what it has learned — each sees only a small window around itself and keeps its own notebook. Part 1 of this project built that world, plus a hand-written explorer that always walks to the edge of what it knows. Part 2 asked: can drones <em>learn</em> to search well, from trial-and-error feedback alone, instead of following hand-written rules? We trained learned policies, tested them fairly against the hand-written explorer, and found an honest mixed result: the learned policies collide far less, but they still find fewer survivors on the harder maps — and a later set of experiments found one improvement that helped a lot without closing the gap. This document walks through all of it, step by step.</p>
+<h2>2. The world: a seeded map with walls, drones, and hidden survivors</h2>
+<p>Think of the world as a board of squares (formal term: a <strong>grid</strong> of <strong>cells</strong>).</p>
+<ol><li>Every square is either <strong>open</strong> (a drone may enter it) or a <strong>wall</strong> (blocked).</li><li>Walls are placed in small blocks. Every open square can reach every other open square — the map is always fully connected, so no survivor is sealed away.</li><li>A few <strong>drones</strong> start on open squares. A few <strong>survivors</strong> sit still on open squares, hidden until a drone comes near.</li><li>Everything is fixed by one number, the <strong>seed</strong> (the episode&#x27;s random-number setting): same seed, same map, same survivor places, same drone starts. This is what makes comparisons fair — two methods can be tested on <em>exactly</em> the same world.</li></ol>
+<p>We used three map sizes, called <strong>presets</strong> (fixed difficulty settings):</p>
+<table>
+<thead><tr><th>Preset (difficulty)</th><th>Map</th><th>Walls</th><th>Drones</th><th>Survivors</th><th>Step limit</th></tr></thead>
+<tbody>
+<tr><td><code>default</code> (easiest)</td><td>16×16</td><td>0.15</td><td>3</td><td>3</td><td>200</td></tr>
+<tr><td><code>hard_medium</code></td><td>20×20</td><td>0.15</td><td>4</td><td>5</td><td>100</td></tr>
+<tr><td><code>hard_large</code> (hardest)</td><td>24×24</td><td>0.20</td><td>4</td><td>6</td><td>150</td></tr>
+</tbody></table>
+<p>&quot;Walls 0.15&quot; means about 15% of squares are walls; &quot;step limit&quot; means the episode ends after that many rounds, finished or not.</p>
+<h2>3. What a drone sees and remembers: a small window and a private notebook</h2>
+<p>Each drone is nearly blind, on purpose. It knows only two things:</p>
+<ol><li><strong>Its sensor window</strong> — the small square of cells centred on itself (formal term: <strong>observation</strong>). On <code>default</code> it sees 3 cells in every direction (a 7×7 window); on the hard presets, 2 cells (a 5×5 window). Walls do <em>not</em> block this view — it is a simple scanner, not eyesight. Inside the window it can tell walls, open cells, other drones, and any survivor standing there.</li><li><strong>Its private notebook</strong> — its own record of every wall and open cell it has personally seen so far (formal term: <strong>private memory</strong>). It updates the notebook after every move, from its own window only.</li></ol>
+<p>Three limits matter for the viva:</p>
+<ul><li>Each drone also knows its own position and how much of the step budget is used.</li><li><strong>No shared map.</strong> Drones never talk and never share notebooks. One drone&#x27;s notebook is useless to another.</li><li>It gets <strong>no hints</strong>: no true map, no survivor locations, no &quot;distance to nearest unexplored place&quot;, and no ready-made route. A survivor counts as found the moment it appears in any drone&#x27;s window; after that it disappears from all windows.</li></ul>
+<h2>4. Movement, collisions, episode end, and the team reward</h2>
+<p>Follow one round (<strong>step</strong>, formal term: <em>timestep</em>) at a time:</p>
+<ol><li>Every drone picks one of five buttons at the same time: <strong>up, down, left, right, stay</strong>.</li><li>All drones move together, based on the positions at the start of the round.</li><li>A move is <strong>cancelled</strong> (the drone stays put) and counts as one <strong>collision</strong> if it tries to enter a wall or leave the map, enter a cell another drone currently occupies, or enter the same empty cell another drone also chose. Pressing <strong>stay</strong> never collides.</li><li>After moving, each drone looks again and updates its notebook.</li><li>The episode ends when all survivors are found, or when the step limit runs out — whichever comes first.</li></ol>
+<p>After each round the whole team gets one shared score (<strong>team reward</strong> — the same number credited to every drone):</p>
+<ol><li><strong>+10</strong> the first time a particular survivor is found — the big prize.</li><li><strong>+0.1</strong> for each newly seen open cell, first time only — a small reward for exploring somewhere new.</li><li><strong>−0.01</strong> per step — a tiny cost for time passing, so dithering is never free.</li><li><strong>−0.5</strong> per collision — a clear penalty for crashing.</li></ol>
+<p>Read it as a coach&#x27;s scoring sheet: finding people matters most, exploring a little, wasting time slightly bad, crashing bad.</p>
+<h2>5. The hand-written Baseline explorer, step by step</h2>
+<p>The <strong>Baseline explorer</strong> is our Part 1 comparison method. It is <em>not</em> learned — a person wrote its rules. Each drone runs it alone, using only its own notebook.</p>
+<p>Key idea first: a <strong>frontier</strong> (the edge of the known map) is a seen open cell that sits next to a cell the drone has never seen. Walk to a frontier and the unseen cell beyond it becomes visible.</p>
+<p>Every step, each drone does exactly this:</p>
+<ol><li>Look at its notebook and find every frontier cell.</li><li>Find the shortest known-open route to the nearest frontier, using <strong>breadth-first search</strong> (BFS — check all one-step neighbours, then all two-step neighbours, and so on; the first frontier reached is via a shortest route). If two frontiers are equally near, it picks the top-left-most one, always the same way, so behaviour is predictable.</li><li>Take the first step along that route.</li><li>Look again (its window has changed), update its notebook, and re-plan from scratch. If no frontier exists, it stays still. If its move is cancelled by a collision, it re-plans next step from where it is.</li></ol>
+<p class="caption"><strong>Worked mini-example (made up, just to show the steps):</strong></p>
+<ol><li>A drone&#x27;s notebook knows a corridor: itself, then two seen open cells to the left, then a seen open cell beside a never-seen cell. That last seen cell is a frontier — the nearest one.</li><li>BFS checks neighbours one ring at a time and finds the route &quot;left, left, left&quot; to that frontier cell (3 steps). No shorter route exists in its notebook.</li><li>It takes the first &quot;left&quot; step only. Now it sees new cells, updates its notebook, and re-plans — perhaps a closer frontier has appeared, or the route changed.</li><li>Repeating this, it keeps expanding the edge of its known map until no frontier remains.</li></ol>
+<figure><img src="viva-assets/baseline-frontier.gif" alt="Baseline explorer playback: dashed lines show each drone&#x27;s planned route to its nearest frontier"></figure>
+<p class="caption"><em>One generated baseline episode (seed 18, 20×20 map, 4 drones, 5 survivors, sensor radius 2, step limit 100): the explorer found 5/5 survivors in 64 steps. The dashed lines are its planned routes to the nearest frontier, redrawn every step. This is a single illustrative episode, not an average result.</em></p>
+<h2>6. The five scores, in plain words</h2>
+<p>Every episode produces five numbers (<strong>metrics</strong> — scores). Each has a &quot;good direction&quot;; more is not always better.</p>
+<table>
+<thead><tr><th>Score</th><th>Plain meaning</th><th>Tiny example</th><th>Good direction</th></tr></thead>
+<tbody>
+<tr><td><strong>Survivor detection rate</strong></td><td>Share of survivors found by the end.</td><td>Find 2 of 3 survivors → 2/3.</td><td>Higher</td></tr>
+<tr><td><strong>Exploration coverage</strong></td><td>Share of open cells that entered some drone&#x27;s window at least once.</td><td>See 80 of 100 open cells → 80%.</td><td>Higher</td></tr>
+<tr><td><strong>Mission efficiency</strong></td><td>Average steps to finish, counted <strong>only over episodes that found everyone</strong>. Unfinished episodes are excluded (and counted separately).</td><td>Two finished missions taking 20 and 40 steps → average 30.</td><td>Lower</td></tr>
+<tr><td><strong>Redundant exploration</strong></td><td>Share of looking that re-looked at already-covered cells: wasted looks.</td><td>Stand still staring at the same cells → almost every look is wasted.</td><td>Lower</td></tr>
+<tr><td><strong>Collision frequency</strong></td><td>Average collisions per episode.</td><td>Crashes counted over many episodes, then averaged.</td><td>Lower</td></tr>
+</tbody></table>
+<p>Two viva traps to avoid:</p>
+<ol><li>Mission efficiency can look &quot;good&quot; for a method that almost never finishes, because it averages only its rare finishes. Always read it next to the excluded (unfinished) count.</li><li>Fewer collisions can mean <em>cautious</em>, not <em>coordinated</em>: a policy that barely explores also barely crashes.</li></ol>
+<h2>7. What reinforcement learning is</h2>
+<p><strong>Reinforcement learning (RL)</strong> means learning by trial and error: try a move, get feedback, and gradually favour moves that led to good feedback.</p>
+<ol><li>The feedback is the <strong>reward</strong> from Section 4: mostly +10s and +0.1s, minus small time costs and collision penalties.</li><li>The learner is the <strong>policy</strong> — the drone&#x27;s &quot;brain&quot;: rules that turn &quot;what I see and remember&quot; into &quot;which button to press&quot;. In Part 2 the policy is a small neural network (a pattern-matching program) whose settings are adjusted by training.</li><li><strong>Training</strong> is practice: the policy plays many practice episodes, explores different moves (it samples moves partly at random), collects rewards, and adjusts its brain settings to favour moves that preceded rewards.</li><li><strong>Playing</strong> (formal term: <em>execution</em>) is the test: no more learning. The policy simply always presses its highest-scored button (formal term: <strong>greedy</strong> action) — same rules, used deterministically, which is how validation, test, and playback were run.</li></ol>
+<p>Two networks do the training job, and only one of them plays:</p>
+<ol><li>The <strong>actor</strong> picks the moves. It sees only one drone&#x27;s local information (window, notebook, position, time left) — exactly as in Section 3. Every drone uses the <em>same</em> actor settings, so experience is shared across the team (formal term: <strong>parameter sharing</strong>).</li><li>The <strong>critic</strong> judges situations. During training only, it looks at the <em>whole</em> true board and estimates &quot;how good is this situation for the team?&quot; That judgement helps assign credit for rewards. At play time the critic is switched off; drones act alone.</li></ol>
+<p><strong>PPO clipping in one sentence:</strong> PPO (the training method) caps how much it may raise or lower any button&#x27;s score in a single update, so one surprising experience cannot completely rewire the brain — it learns in small, safe steps (the cap used was 0.2).</p>
+<h2>8. Fair testing: practice maps, mock-exam maps, final-exam maps</h2>
+<p>Think of three piles of maps, never mixed (formal term: <strong>train / validation / test splits</strong>):</p>
+<ol><li><strong>Practice maps</strong> (training scenarios, seeds 0–999): the policy learns on these.</li><li><strong>Mock-exam maps</strong> (validation scenarios, seeds 5000–5029 — 30 per preset): used only to choose which saved version of the brain to keep. Training repeatedly saves snapshots (<strong>checkpoints</strong> — saved brain versions); <strong>checkpoint selection</strong> means keeping the snapshot with the best mock-exam result, in this fixed order: most survivors found first, then most coverage, then fastest finishes, then earliest snapshot. Note: <em>finishing whole missions</em> was not part of this choice — keep that in mind for Section 10.</li><li><strong>Final-exam maps</strong> (test scenarios, seeds 10000–10099 — 100 per preset): used only for the final report, on which baseline and learned methods face identical maps.</li></ol>
+<p>One honest disclosure, stated wherever test figures appear: the final-exam maps were <strong>never used for training, tuning, or choosing snapshots</strong>, but they <em>were</em> looked at historically for earlier policies during the project. So &quot;held-out&quot; here means held out from training and selection — not &quot;never seen in the project&#x27;s history&quot;. We say this plainly rather than claim more.</p>
+<p>Training used 300,000 practice steps per run (three independent training runs — <strong>training seeds</strong> 0, 1, 2 — per preset). That budget was chosen because it fit the available computer time, not because learning had stopped.</p>
+<h2>9. What we tried after the first learned policy: the campaign</h2>
+<p>After the first learned policy (the <strong>legacy</strong> policy — see Section 10), we ran a disciplined set of experiments, called the <strong>campaign</strong>: change essentially <em>one thing at a time</em> from a control version, train it the same way (300,000 steps, three training seeds), and judge it only on the 30 mock-exam maps per preset. The control, <strong>P0</strong>, is the legacy actor retrained at a slightly higher learning rate; it exactly reproduces an earlier run, so it is a trustworthy starting line. Each cell below is detection / coverage / completion in % — &quot;completion&quot; means finishing a mission with <em>every</em> survivor found.</p>
+<table>
+<thead><tr><th>Variant (one change vs P0)</th><th><code>default</code></th><th><code>hard_medium</code></th><th><code>hard_large</code></th></tr></thead>
+<tbody>
+<tr><td><strong>P0 control</strong> (legacy actor)</td><td>75.6 / 79.0 / 52.2</td><td>67.8 / 72.1 / 26.7</td><td>33.9 / 41.6 / 0.0</td></tr>
+<tr><td><strong>P1 ego</strong> — add a close-up square (15×15, centred on the drone, cut from its own notebook)</td><td>81.5 / 82.1 / 58.9</td><td>76.7 / 77.2 / 37.8</td><td>54.4 / 57.8 / 8.9</td></tr>
+<tr><td><strong>P3</strong> — steadier training updates (advantage normalisation + separate clipping, in plain words)</td><td>73.3 / 79.3 / 47.8</td><td>72.2 / 74.7 / 25.6</td><td>46.1 / 52.1 / 1.1</td></tr>
+<tr><td><strong>P2</strong> — P1 plus learned per-direction scoring</td><td>83.0 / 86.5 / 65.6</td><td>54.4 / 64.8 / 16.7</td><td>31.3 / 39.6 / 1.1</td></tr>
+<tr><td><strong>P4</strong> — longer reward horizon (GAE 0.995/0.975)</td><td>58.9 / 74.7 / 24.4</td><td>59.8 / 67.6 / 16.7</td><td>27.6 / 37.1 / 0.0</td></tr>
+<tr><td><strong>P6</strong> — extra summary facts given to the critic only</td><td>77.4 / 80.1 / 53.3</td><td>62.2 / 68.2 / 22.2</td><td>41.3 / 46.7 / 3.3</td></tr>
+<tr><td><strong>P1+P3</strong> — P1 and P3 stacked together</td><td>80.0 / 80.6 / 62.2</td><td>78.4 / 80.7 / 36.7</td><td>60.0 / 66.8 / 2.2</td></tr>
+</tbody></table>
+<p>For scale, the hand-written Baseline explorer&#x27;s mock-exam targets are <code>default</code> 78.9% / 80.1% / 70.0%, <code>hard_medium</code> 90.7% / 88.4% / 73.3%, and <code>hard_large</code> 78.9% / 75.9% / 60.0%.</p>
+<figure><img src="viva-assets/campaign-hard-large-detection.png" alt="Campaign results on the large map"></figure>
+<p class="caption"><em>Figure: survivors found on the large map (<code>hard_large</code>, mock-exam maps). P1 lifts detection from 33.9% (P0) to 54.4%, coverage from 41.6% to 57.8%, and completion from 0.0% to 8.9% — still far below the Baseline explorer target of 78.9% / 75.9% / 60.0%. Campaign percentages are as recorded for issues #22/#23 (see <code>docs/part-2-report.md</code> section 3.3).</em></p>
+<p>What each variant taught us, in plain words:</p>
+<ol><li><strong>P1 ego — accepted (the campaign candidate).</strong> Giving the actor a centred close-up of its own notebook made nearby known cells much easier to use. On <code>hard_large</code> detection rose 33.9% → 54.4%. <em>Candidate</em> is the key word: P1 is <strong>not the documented default</strong> policy, and the headline results in Section 10 remain the legacy policy&#x27;s.</li><li><strong>P3 — accepted standalone.</strong> Steadier training updates helped the legacy actor on its own (<code>hard_large</code> detection 46.1%). Accepting P3 alone does <em>not</em> accept the P1+P3 stack (see below).</li><li><strong>P2 — rejected: oscillation.</strong> It had the best <code>default</code> numbers of all (83.0% detection), but on hard maps drones kept reversing back and forth: 88.8% of moves were two-step reversals, and coverage froze at 0.400 early. A drone that cannot settle on a route wastes its step budget.</li><li><strong>P4 — rejected: worse everywhere.</strong> Looking further ahead in the reward calculation hurt every preset, including the easiest.</li><li><strong>P6 — rejected: guardrail breach on <code>hard_medium</code>.</strong> Giving the critic extra summaries was meant to help judging, but <code>hard_medium</code> detection/coverage dropped past a pre-agreed limit (a <strong>safeguard</strong> — a guardrail limit promised in advance), so it was rejected despite decent <code>default</code> numbers.</li><li><strong>P1+P3 — rejected vs P1: completion guardrail breach.</strong> Stacking the two accepted changes gave the best <code>hard_large</code> detection (60.0%) and coverage (66.8%), but completion fell from 8.9% to 2.2% — past the 5-point safeguard. Finding <em>more</em> survivors on average while finishing <em>fewer whole missions</em> fails the guardrail.</li><li>(A longer-rollout variant, P5, was left as a config only and never trained, under the campaign&#x27;s pre-set conditional plan.)</li></ol>
+<h2>10. Results: honest headline, labelled candidate, and the weak spot</h2>
+<p>On the final-exam maps (100 per preset), the <strong>legacy documented-default learned policy is the HEADLINE result</strong> — it is the documented default, so its numbers lead. The <strong>P1 ego candidate is reported second and labelled</strong>: it is <strong>not the documented default</strong>, and adopting it would be a separate decision. P1&#x27;s test figures cover detection and coverage only — no P1 test completion figure was published, so none is shown or invented anywhere in this document.</p>
+<figure><img src="viva-assets/test-detection-baseline-legacy-p1.png" alt="Held-out test detection: baseline vs legacy headline vs P1 candidate"></figure>
+<p class="caption"><em>Figure: survivors found on held-out final-exam maps. Legacy headline vs Baseline explorer: <code>default</code> 0.784 vs 0.797, <code>hard_medium</code> 0.509 vs 0.772, <code>hard_large</code> 0.347 vs 0.792. P1 (candidate): .791, .772, .538.</em></p>
+<table>
+<thead><tr><th>Preset</th><th>Baseline detection / coverage</th><th>Legacy learned (HEADLINE) detection / coverage</th><th>Legacy collisions per episode (Baseline → Legacy)</th><th>Unfinished episodes (Baseline → Legacy)</th></tr></thead>
+<tbody>
+<tr><td><code>default</code></td><td>0.797 / 0.797</td><td>0.784 / 0.799</td><td>195.46 → 44.72</td><td>32/100 → 135/300</td></tr>
+<tr><td><code>hard_medium</code></td><td>0.772 / 0.755</td><td>0.509 / 0.591</td><td>175.48 → 41.08</td><td>44/100 → 267/300</td></tr>
+<tr><td><code>hard_large</code></td><td>0.792 / 0.773</td><td>0.347 / 0.439</td><td>283.01 → 67.80</td><td>47/100 → 297/300</td></tr>
+</tbody></table>
+<p>Second and labelled — <strong>P1 ego candidate, held-out test (detection / coverage only; not the documented default):</strong></p>
+<table>
+<thead><tr><th>Preset</th><th>P1 detection</th><th>P1 coverage</th></tr></thead>
+<tbody>
+<tr><td><code>default</code></td><td>.791</td><td>.803</td></tr>
+<tr><td><code>hard_medium</code></td><td>.772</td><td>.771</td></tr>
+<tr><td><code>hard_large</code></td><td>.538</td><td>.592</td></tr>
+</tbody></table>
+<p>Read the results plainly:</p>
+<ol><li>The legacy headline policy does <strong>not</strong> beat the hand-written explorer overall. On <code>default</code> it is close (coverage 0.799 vs 0.797 — about parity; detection slightly behind, 0.784 vs 0.797). On the hard presets it trails clearly.</li><li>P1 is closer — it matches the baseline on <code>hard_medium</code> detection (.772 vs 0.772) and beats it on coverage there (.771 vs 0.755) — but the headline criteria against the baseline are still not met overall, most sharply on <code>hard_large</code> (detection .538 vs 0.792, a gap of 25.4 points).</li><li>The one clear learned strength is safety: collisions per episode fall to roughly a quarter of the baseline&#x27;s on every preset (e.g. <code>hard_large</code> 67.80 vs 283.01). But low collisions alone did not become better searching — unfinished episodes and wasted re-looking (redundant exploration) were higher.</li></ol>
+<figure><img src="viva-assets/test-completion-gap.png" alt="The completion gap on held-out test maps"></figure>
+<p class="caption"><em>Figure: missions finished with every survivor found, on held-out final-exam maps, derived from the unfinished counts in the table above (finished = total − unfinished). On <code>hard_large</code> the legacy headline finished 3 of 300 episodes, versus the Baseline explorer&#x27;s 53 of 100. There is no P1 bar because issue #23 does not publish P1&#x27;s own test completion figure.</em></p>
+<p><strong>The weakest result, stated plainly: finishing missions on the large map.</strong> Even P1&#x27;s improved mock-exam completion on <code>hard_large</code> was 8.9% against a Baseline explorer target of 60.0%. Two likely causes (not proven isolated causes — no experiment separated them):</p>
+<ol><li><strong>Reacting versus planning.</strong> The learned actor is reactive: it looks at its current window and notebook and picks the next move, without working out a multi-step route. The Baseline explorer plans a shortest route to the nearest frontier every step. On a small map reacting can cope; on the large map, longer routes and repeated re-looking waste the step budget, and time runs out with survivors unfound. (P2&#x27;s 88.8% reversal rate is the extreme form of this symptom.)</li><li><strong>Choosing snapshots by detection, not finishing.</strong> Snapshots were kept by mock-exam detection first (Section 8); finishing whole missions was not a selection criterion. A snapshot can therefore be kept for finding a larger share of survivors on average while rarely finishing — exactly the P1+P3 pattern in Section 9.</li></ol>
+<p>Other honest limits: only three training seeds per preset (so averages are coarse), only 30 mock-exam maps for choosing snapshots (early lucky snapshots sometimes won and later faded), and a fixed 300,000-step budget chosen for computer time rather than proven convergence.</p>
+<h2>11. Side experiment (out-of-contract): crossing out illegal buttons</h2>
+<p>One clearly labelled <strong>out-of-contract side experiment</strong> sits <em>outside</em> the rules of Parts 1–2. The contract forbids <strong>action masking</strong> — crossing out illegal buttons (into known walls, off the map, or into occupied cells) before the policy chooses. Everything in Sections 9–10 obeyed that contract; this section did not, and is a side experiment only, not a headline result.</p>
+<p>The historical comparison (mock-exam maps, older <strong>legacy</strong> architecture — before P1 existed):</p>
+<ol><li><strong>exp-002:</strong> illegal buttons crossed out only when <em>acting</em> (greedy-only masking).</li><li><strong>exp-003:</strong> illegal buttons crossed out the same way during training practice, during training updates, <em>and</em> when acting (consistent masking).</li><li>Result on <code>hard_large</code> detection: <strong>36.3% → 63.1% (+26.8 points)</strong> from exp-002 to exp-003.</li></ol>
+<p>Say the caveats in the same breath, every time:</p>
+<ol><li>This isolates <em>where</em> the mask is applied (acting-only versus everywhere), <strong>not</strong> masking versus no masking.</li><li>Confounds travel with it: the older legacy architecture, an earlier learning-rate change (3e-4 → 6e-4) in its lineage, and the greedy-only predecessor (exp-002 itself).</li><li><strong>Collision caveat:</strong> under masking, fewer collisions are partly <em>by construction</em> — illegal moves are crossed out before choosing, so the drop does not by itself prove learned collision avoidance.</li><li>Even so, a later masked run (exp-004) finished only 13.3% of <code>hard_large</code> mock-exam missions versus the Baseline explorer&#x27;s 60.0% — masking alone did not solve finishing.</li></ol>
+<h2>12. What we would do next, ranked</h2>
+<p>Highest value first. Each item says plainly whether it needs a formal spec change first — anything marked <strong>needs approval</strong> changes the Part 2 contract and must not be smuggled in.</p>
+<ol><li><strong>Consistent legal-move masking</strong> (cross out illegal buttons the same way in practice, updates, and acting) — <strong>needs approval.</strong> Highest value <em>if</em> formally approved, because the Baseline explorer already gets one-step legality for free (Section 13, question 10).</li><li><strong>Cheap memory first</strong> — tell the drone where it just came from and which cells it visited recently — <strong>needs approval.</strong> This attacks P2-style back-and-forth oscillation for little cost.</li><li><strong>A remembering brain afterwards</strong> (a GRU recurrent actor — a policy that carries a memory of visit order over time) — <strong>needs approval</strong>, and only after item 2, not instead of it.</li><li><strong>Learn by copying first</strong> (imitation pretraining: practise copying the Baseline explorer on practice maps, then fine-tune with RL; never call the explorer when acting) — <strong>needs approval.</strong></li><li><strong>Extra training bonuses</strong> (reward shaping) — <strong>needs approval</strong>, and riskier: a novelty bonus can reward the team for re-looking at the same cells.</li><li><strong>Choosing snapshots by finishing, too</strong> (completion-aware checkpoint selection) — <strong>needs approval</strong>, revising the detection-first rule of Section 8.</li></ol>
+<p>Within the current rules, without any approval, we would next:</p>
+<ol><li>Split P3 on top of P1 into its two halves (P1 + steadier updates only; P1 + separate clipping only), because stacking them changed two things at once.</li><li>Try a wider P1 close-up (21×21) before widening further.</li><li>Try gentler learning rates (3e-4 / 4.5e-4 versus the campaign&#x27;s 6e-4), changing at most one other setting.</li><li>Run a longer-budget study (450,000 steps), reporting timing honestly.</li><li>Pre-declare extra matched training seeds <em>before</em> running them when a candidate narrowly fails a guardrail — never promote a result after the fact or weaken a guardrail after seeing numbers.</li></ol>
+<h2>13. Examiner Q&amp;A drills</h2>
+<p>Answer calmly, in this shape: short answer first, one piece of evidence, done. Roughly ten questions cover most of the ground.</p>
+<p><strong>Q1. Did your learned policy beat the hand-written baseline?</strong> No — not overall on the held-out final-exam maps. The legacy headline policy trails the Baseline explorer on detection on every preset (e.g. <code>hard_large</code> 0.347 vs 0.792) and the P1 candidate, while closer (.538 vs 0.792), still does not meet the headline criteria. We report that plainly rather than redefining success.</p>
+<p><strong>Q2. Then what did learning achieve?</strong> Two things. First, collisions fell to roughly a quarter of the baseline&#x27;s on every preset (e.g. 67.80 vs 283.01 per episode on <code>hard_large</code>) while <code>default</code> stayed close to parity (coverage 0.799 vs 0.797). Second, training signals genuinely improved — rewards rose and the policy sharpened — and the campaign found a single change (P1&#x27;s close-up) that lifted <code>hard_large</code> mock-exam detection from 33.9% to 54.4%.</p>
+<p><strong>Q3. If collisions are so low, why is searching still worse?</strong> Because low collisions can mean cautious, not coordinated. The reward penalises collisions (−0.5) and every step (−0.01), so a policy can look safe by exploring timidly and re-looking at covered cells — redundant exploration stayed high (0.982 aggregate on <code>hard_large</code>). Logs even show early phases with zero collisions, flat coverage, and zero detections: moving little, finding nothing.</p>
+<p><strong>Q4. Why is the hand-written baseline so strong?</strong> Because it plans. Every step it runs breadth-first search over cells its own notebook knows are open, finds the shortest route to the nearest frontier (the edge of its known map), and takes the first step of that route, re-planning after every new look. The learned actor, by contrast, reacts to its current window and notebook without an explicit multi-step route — fine on small maps, costly on the large one.</p>
+<p><strong>Q5. What exactly can a learned drone see? Is that fair?</strong> Exactly its own sensor window, its own private notebook of seen walls/open cells, its own position, and how much of the step budget remains — no shared map, no teammate positions beyond its window, no true survivor locations, and no frontier or route hints. The limits are identical for the baseline explorer, which also uses only its own notebook and window.</p>
+<p><strong>Q6. Why did P1 help so much on the large map?</strong> P1 gives the actor an extra 15×15 close-up, centred on the drone and cut from its own notebook, so nearby known walls and openings are presented in one detailed local square instead of being buried in the full padded map. On mock-exam maps that lifted <code>hard_large</code> detection 33.9% → 54.4%, coverage 41.6% → 57.8%, and completion 0.0% → 8.9% over the P0 control. It helped a lot; it did not close the gap to the baseline (78.9% / 75.9% / 60.0%).</p>
+<p><strong>Q7. P1+P3 had better detection and coverage than P1. Why reject it?</strong> Because it finished far fewer whole missions: <code>hard_large</code> completion fell from 8.9% (P1) to 2.2%, breaching the pre-agreed 5-point completion safeguard. The campaign&#x27;s rule, set before seeing results, was that a candidate must not trade away finishing for average detection — so the combination was rejected even though its deficit score (.301) was better than P1&#x27;s (.322).</p>
+<p><strong>Q8. P2 had the best <code>default</code> numbers. Why reject it?</strong> Because the rejection was on the hard presets, where it failed diagnostically: 88.8% of its moves were two-step reversals and its coverage froze at 0.400 from early in the episode — the drone kept going back and forth instead of settling on a route. Best-on-easiest-map does not excuse broken behaviour where it matters.</p>
+<p><strong>Q9. Is your test set really untouched?</strong> It was never used for training, tuning, or choosing snapshots — that part is strict. But earlier policies <em>were</em> evaluated on it historically during the project, and we disclose that wherever test figures appear. So we call it held-out from training and selection, not pristine or never-seen, and we do not claim stronger hygiene than that.</p>
+<p class="caption"><strong>Q10. Isn&#x27;t it unfair that the baseline never walks into known walls, while your policy must learn that? (Masking parity — say this word for word if challenged.)</strong></p>
+<p>&quot;The Baseline explorer&#x27;s planner only steps on known-open cells, so one-step legality is already implicit for it — it never has to learn not to walk into a wall it knows about. The learned policy is forbidden that same legality and must learn it from collision penalties. Masking parity would only give the learned policy the same one-step legality the baseline already gets by construction; it would not give it extra map knowledge, a shared map, or the baseline&#x27;s planner. And any collision reduction under masking is partly by construction, because illegal moves are crossed out.&quot;</p>
+<p>Then stop. If pressed on the side experiment: it is out of contract, on the legacy architecture, and mixes confounds (Section 11) — cite 36.3% → 63.1% only with those labels attached.</p>
+<h2>14. One-page glossary (plain definitions)</h2>
+<table>
+<thead><tr><th>Term</th><th>Plain meaning</th></tr></thead>
+<tbody>
+<tr><td><strong>Seed</strong></td><td>The number fixing one episode&#x27;s map, survivor places, and drone starts. Same seed = same world.</td></tr>
+<tr><td><strong>Preset</strong></td><td>A fixed difficulty setting: map size, wall share, drones, survivors, sensor size, step limit.</td></tr>
+<tr><td><strong>Episode / step</strong></td><td>One complete search, made of rounds. In each step every drone picks a button and all move together.</td></tr>
+<tr><td><strong>Sensor window</strong></td><td>The small square a drone can currently see around itself (7×7 on <code>default</code>, 5×5 on the hard presets).</td></tr>
+<tr><td><strong>Private memory</strong></td><td>A drone&#x27;s own notebook of walls/open cells it has personally seen. Never shared.</td></tr>
+<tr><td><strong>Frontier</strong></td><td>A seen open cell next to a never-seen cell — the edge of one drone&#x27;s known map.</td></tr>
+<tr><td><strong>Breadth-first search (BFS)</strong></td><td>Checking neighbours ring by ring (1 step away, then 2, then 3…); the first target found is via a shortest route.</td></tr>
+<tr><td><strong>Baseline explorer</strong></td><td>Our hand-written Part 1 method: always walk the shortest known route to the nearest frontier.</td></tr>
+<tr><td><strong>Reward / team reward</strong></td><td>The shared score for a round: +10 survivor, +0.1 new cell, −0.01 per step, −0.5 per collision. Same value for every drone.</td></tr>
+<tr><td><strong>Policy</strong></td><td>The &quot;brain&quot;: rules mapping what a drone sees/remembers to which button to press.</td></tr>
+<tr><td><strong>Actor</strong></td><td>The part of the brain that picks moves, from local information only. One shared actor for all drones.</td></tr>
+<tr><td><strong>Critic</strong></td><td>A training-only judge that scores whole-board situations to help assign credit. Switched off during play.</td></tr>
+<tr><td><strong>Reinforcement learning (RL)</strong></td><td>Learning by trial and error: try moves, collect reward, adjust the brain to favour what worked.</td></tr>
+<tr><td><strong>PPO</strong></td><td>Our training method; its clipping caps each update so the brain changes only in small steps.</td></tr>
+<tr><td><strong>Checkpoint selection</strong></td><td>Keeping the saved brain snapshot with the best mock-exam result, by a fixed order (detection, then coverage, then speed).</td></tr>
+<tr><td><strong>Greedy</strong></td><td>Always pressing the highest-scored button. How policies play during validation, test, and playback.</td></tr>
+<tr><td><strong>Masking</strong></td><td>Crossing out illegal buttons before choosing. Forbidden by our contract; only in the labelled side experiment.</td></tr>
+<tr><td><strong>Egocentric crop (P1)</strong></td><td>A 15×15 close-up centred on the drone, cut from its own notebook and given to the actor.</td></tr>
+<tr><td><strong>Detection / coverage / completion</strong></td><td>Share of survivors found / share of open cells seen / finishing a mission with everyone found.</td></tr>
+<tr><td><strong>Held-out test</strong></td><td>Final-exam maps (seeds 10000–10099) never used for training or selection; historically evaluated, disclosed.</td></tr>
+</tbody></table>
+<p class="caption"><em>Every figure in this document is taken from <code>docs/part-2-report.md</code> and <code>docs/part-2-slides.md</code> on this branch (campaign and P1 figures as recorded in issues #22/#23, as flagged there); Part 1 facts are from <code>docs/specs/part-1-world-and-baseline.md</code> and <code>README.md</code>. Completion percentages marked &quot;derived&quot; are computed as 1 − (unfinished ÷ total) from the report&#x27;s excluded counts.</em></p>
+</body>
+</html>
