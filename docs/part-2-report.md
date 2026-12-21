@@ -2,14 +2,17 @@
 
 ## Executive summary
 
-Part 2 adds a learned cooperative search policy to AeroMARL: a parameter-sharing feedforward CNN actor trained with PPO and a centralized critic on the unchanged Part 1 simulator. One policy is trained per evaluation preset (`default`, `hard_medium`, `hard_large`) with three independent training seeds each (nine 300,000-environment-step runs on an NVIDIA GeForce RTX 4060 Ti 16 GB). Checkpoints are selected using only 30 validation scenarios (seeds 5000–5029), then the baseline explorer and all nine selected checkpoints are evaluated greedily on the same untouched 100 test scenarios per preset (seeds 10000–10099).
+Part 2 adds a learned cooperative search policy to AeroMARL: a parameter-sharing feedforward CNN actor trained with PPO and a centralized critic on the unchanged Part 1 simulator. One policy is trained per evaluation preset (`default`, `hard_medium`, `hard_large`) with three independent training seeds each (nine 300,000-environment-step runs on an NVIDIA GeForce RTX 4060 Ti 16 GB). Checkpoints are selected using only 30 validation scenarios (seeds 5000–5029), then the baseline explorer and all nine selected checkpoints are evaluated greedily on the same 100 test scenarios per preset (seeds 10000–10099). Those test scenarios were never used for training, tuning, or checkpoint selection; they were previously evaluated historically for earlier policies, and that historical use is disclosed here and wherever held-out figures appear below. They should not be described as pristine or never-before-seen.
+
+A later contract-clean campaign (issues #22/#23, summarised in §3.3) then tried seven variants under the same rules. Its accepted candidate, **P1 ego** — which adds a 15×15 egocentric crop (a small square cut from the drone's own private memory, centred on the drone) to the actor — improved validation substantially, most clearly on `hard_large` (survivor detection 33.9% → 54.4%, coverage 41.6% → 57.8%, completion 0% → 8.9% against the P0 control). P1 is reported in this report as a labelled candidate, shown second in §5.5: it is **not the documented default** policy and has not been silently promoted to replace it. The legacy documented-default policy and its final-evaluation tables remain the **HEADLINE** held-out results in §5.
 
 The main findings from the recorded held-out test evaluation are:
 
-- **The learned policies do not beat the Part 1 baseline explorer overall.** On `default` they essentially match baseline coverage (aggregate 0.799 vs baseline 0.797 — approximate parity, slightly higher for the learned aggregate) and trail slightly on held-out survivor detection (0.784 vs 0.797); on `hard_medium` and `hard_large` they trail the baseline on both detection and coverage, most sharply on the hard presets.
+- **The legacy documented-default learned policies do not beat the Part 1 baseline explorer overall.** On `default` they essentially match baseline coverage (aggregate 0.799 vs baseline 0.797 — approximate parity, slightly higher for the learned aggregate) and trail slightly on held-out survivor detection (0.784 vs 0.797); on `hard_medium` and `hard_large` they trail the baseline on both detection and coverage, most sharply on the hard presets. P1's held-out test figures (§5.5, detection/coverage only) are closer, but still do not meet the headline criteria against the baseline explorer.
 - **Learned policies collide far less** (aggregate collision frequency is roughly one-quarter of the baseline's on every preset), but lower collisions alone do not translate into better search performance; the policies also have higher redundant exploration and lower completion rates.
 - **`default` is closest to parity.** Learned policies match baseline coverage (0.799 ± 0.007 vs 0.797 ± 0.151) and have slightly lower (better) mission efficiency on completed episodes (20.88 ± 0.38 vs 24.26 ± 12.54 steps), but lower detection (0.784 ± 0.056 vs 0.797 ± 0.340) and more excluded incomplete episodes (135/300 vs 32/100).
 - **Hard presets expose severe failures.** `hard_medium` learned detection is 0.509 ± 0.089 vs 0.772 baseline, with 267/300 episodes excluded from mission efficiency. `hard_large` learned detection is 0.347 ± 0.063 vs 0.792; training seeds 0 and 1 completed **zero** and **one** of 100 held-out missions respectively, so seed 0's mission efficiency is `n/a` and the seed aggregate uses the two finite seed means only.
+- **The large-map completion gap is the weakest result and is stated plainly.** On `hard_large`, the legacy headline policy completed only 3 of 300 held-out episodes (297/300 excluded from mission efficiency) versus the Baseline explorer's 53 of 100, and even P1's improved campaign validation completion on `hard_large` was 8.9% against a Baseline explorer validation target of 60.0%. Likely causes, examined in §6.3, are that the learned actor is reactive while the Baseline explorer plans a breadth-first-search route to the nearest frontier, and that checkpoint selection is detection-first while completion — finding *all* survivors — is not the selection criterion.
 - **Training signals improve while held-out performance remains limited.** Rollout rewards and returns rise and the PPO-update entropy bonus falls, but validation curves are noisy, several checkpoints were selected on earlier spikes, and the learned policy remains behind the hand-written frontier explorer on the hard presets.
 
 The rest of this report documents the method, protocol, evidence, learning curves, full comparison tables, success/failure analysis, and limitations. Exact reproduction commands are in [`README.md`](../README.md); benchmark and per-run details are in [`docs/part-2-training-runs.md`](part-2-training-runs.md); the full evaluation protocol and generated tables are in [`docs/part-2-evaluation.md`](part-2-evaluation.md). Generated result artifacts remain under the git-ignored `results/` directory.
@@ -18,7 +21,7 @@ The rest of this report documents the method, protocol, evidence, learning curve
 
 ### 1.1 Algorithm and design choices
 
-- **Algorithm:** MAPPO-style **parameter-sharing PPO** with a **centralized critic** (one shared policy per preset, no recurrent layers, no action masking, no reward shaping). An accessible explanation is in [`docs/rl-primer.md`](rl-primer.md); the architecture decision record is [`docs/adr/0002-mappo-pytorch.md`](adr/0002-mappo-pytorch.md).
+- **Algorithm:** MAPPO-style **parameter-sharing PPO** with a **centralized critic** (one shared policy per preset, no recurrent layers, no action masking, no reward shaping) for both the legacy headline policy and every contract-clean campaign variant in §3.3. An accessible explanation is in [`docs/rl-primer.md`](rl-primer.md); the architecture decision record is [`docs/adr/0002-mappo-pytorch.md`](adr/0002-mappo-pytorch.md).
 - **No new framework:** the learning stack is implemented directly in PyTorch over the existing Part 1 environment, runner, metrics, and renderer seams. Part 1 world rules, reward weights, metric formulas, and baseline explorer are unchanged.
 - **Decentralized execution:** validation, test evaluation, and playback use only the actor applied to each drone's local observation encoding. The centralized critic and global state are used during training only.
 - **Action space:** five unmasked actions (up, down, left, right, stay). Collisions and blocked moves remain possible and are penalized by the Part 1 reward.
@@ -52,6 +55,8 @@ A single scalar value head produces `V(global_state)` for the team state.
 
 The default `NetworkConfig` (`src/aeromarl/networks.py`) uses two 3×3 convolutions with 16 channels each for the actor's memory encoder (stride 2, then stride 2, reducing 32×32 to 8×8) and sensor encoder (stride 1, keeping 7×7), concatenated with normalized position and step progress and passed through an MLP action head `feature → 64 → 64 → 5` logits. The critic uses a similar two-convolution grid encoder (16 channels, stride 2 twice) plus step progress and an MLP `feature → 64 → 64 → 1` scalar value. Every drone shares the identical actor parameters. Checkpoints store weights, this architecture, the environment/training config, preset, training seed, code commit, device, selected environment steps, and wall-clock time; loading validates compatibility and fails clearly on mismatch.
 
+This network description is the **legacy documented-default (HEADLINE)** policy. The accepted campaign candidate P1 (`configs/experiments/p1_ego.yaml`) keeps it and adds one extra actor branch: a 15×15 egocentric crop — a small square centred on the drone, cut from that drone's private memory (its own notebook of walls and open cells it has seen) — encoded separately and concatenated into the same action head. Campaign runs also used a learning rate of 0.0006 rather than the legacy headline 0.0003 (§2.1, §3.3).
+
 ### 1.4 Reward and truncation handling
 
 Training uses the raw Part 1 **team reward** unchanged and creditable identically to every drone: `+10.0` per survivor found, `+0.1` per newly covered open cell, `−0.01` per step, `−0.5` per collision. GAE computes one shared advantage sequence per environment timestep and broadcasts it to all drone actions; per-drone log-probabilities (and entropies recomputed for the stored actions during the PPO update) remain separate. Episode endings distinguish:
@@ -61,11 +66,15 @@ Training uses the raw Part 1 **team reward** unchanged and creditable identicall
 
 This avoids corrupting value targets for long unsuccessful episodes that stop only because the mission budget ran out.
 
+### 1.5 Checkpoint selection (detection-first)
+
+Checkpoint selection is lexicographic and detection-first: among the periodic validation checks, the reported checkpoint is the one with the highest validation **survivor detection rate**; ties are broken by exploration **coverage**, then by lower (better) **mission efficiency**, then by earlier environment step. Completion — finding *all* survivors in an episode — is not itself a selection criterion. Selection uses validation scenarios only (§4), never test scenarios. This ordering matters for the large-map completion gap discussed in §6.3.
+
 ## 2. Training configuration, hardware, and throughput
 
 ### 2.1 Recorded training configuration
 
-Committed in `configs/training_default.yaml` and matching `TrainingConfig` defaults:
+Committed in `configs/training_default.yaml` and matching `TrainingConfig` defaults. This is the legacy documented-default (HEADLINE) configuration; the contract-clean campaign in §3.3 used `configs/experiments/*.yaml` at a learning rate of 0.0006 with one variant change at a time:
 
 | Setting | Value |
 |---|---:|
@@ -113,7 +122,7 @@ The 300,000-step budget was chosen after measuring throughput: it projects to ro
 
 ## 3. Training runs and learning curves
 
-All nine runs completed with exit code 0 from training code commit `2ac62f6408481c91c3f09dbfe17da2bb4ec30c83` (`2ac62f6`) on `cuda:0`, with 300,000 environment steps, 586 PPO updates, 16 validation checks, finite logs, and valid checkpoints. The summary is recorded in `results/training_runs_summary.json` and `docs/part-2-training-runs.md`.
+All nine runs completed with exit code 0 from training code commit `2ac62f6408481c91c3f09dbfe17da2bb4ec30c83` (`2ac62f6`) on `cuda:0`, with 300,000 environment steps, 586 PPO updates, 16 validation checks, finite logs, and valid checkpoints. The summary is recorded in `results/training_runs_summary.json` and `docs/part-2-training-runs.md`. These nine runs are the legacy documented-default (HEADLINE) runs at a learning rate of 0.0003; their selected-checkpoint means below (for example `hard_large` detection 0.341) are **not** the P0 campaign control numbers in §3.3 (0.339 at a learning rate of 0.0006) and must not be conflated with them.
 
 ### 3.1 Selected validation checkpoints
 
@@ -175,10 +184,35 @@ Figure files generated by the recorded runs (git-ignored, relative to repository
 - Learning curves: `results/train_default_seed_{0,1,2}/learning_curves.png`, `results/train_hard_medium_seed_{0,1,2}/learning_curves.png`, `results/train_hard_large_seed_{0,1,2}/learning_curves.png`.
 - Held-out comparison and seed-variability plots: `results/final_evaluation/plots/{default,hard_medium,hard_large}_comparison.png`, `results/final_evaluation/plots/{default,hard_medium,hard_large}_seed_variability.png`, and `results/final_evaluation/plots/overview_comparison.png`.
 
+### 3.3 Contract-clean campaign (issues #22/#23): what was tried, what worked, what failed
+
+After the legacy headline runs, a contract-clean campaign (issues #22/#23) tested seven variants under the same Part 2 rules — feedforward actor, no action masking, no reward shaping, unchanged Part 1 simulator — changing essentially one thing at a time against the **P0 control** (the legacy actor at a learning rate of 0.0006). Each variant was trained for three training seeds (0, 1, 2) per evaluation preset for 300,000 environment steps, and compared on 30 validation scenarios per preset (validation seeds 5000–5029; greedy actions). In plain words: P1 gives the actor an extra centred close-up of its own private memory; P2 adds learned per-direction action scoring on top of P1; P3 turns on advantage normalization and separate gradient clipping; P4 lengthens the GAE horizon (discount 0.995, GAE lambda 0.975); P6 gives the centralized critic explicit remaining-search summaries; and P1+P3 stacks P1 and P3 on top of each other. A P5 longer-rollouts variant exists as a config only (`configs/experiments/p5_rollout.yaml`) and was skipped under the campaign's conditional plan, so it has no results row below.
+
+> **Source flag, stated plainly:** every campaign percentage in the table below is sourced to the recorded campaign outcome in **issue #23** (verdicts corroborated by the closing comment on **issue #22**). These are issue-only figures: no campaign aggregate file for them is committed in this repository, so a reader cannot recompute them from committed artifacts alone (§8). The committed configs (`configs/experiments/{p0_control,p1_ego,p2_ego_directional,p3_advnorm,p4_gae,p6_critic_summary,p13_ego_advnorm}.yaml`) and aggregator (`scripts/aggregate_campaign.py`) are the means to regenerate them.
+
+For context, the Baseline explorer validation targets on the same 30 validation scenarios per preset are detection/coverage/completion of 78.9%/80.1%/70.0% (`default`), 90.7%/88.4%/73.3% (`hard_medium`), and 78.9%/75.9%/60.0% (`hard_large`).
+
+| Variant | `default` detection / coverage / completion % | `hard_medium` detection / coverage / completion % | `hard_large` detection / coverage / completion % | Part F verdict and reason |
+|---|---|---|---|---|
+| **P0 control** (legacy actor, lr 6e-4) | 75.6 / 79.0 / 52.2 | 67.8 / 72.1 / 26.7 | 33.9 / 41.6 / 0.0 | Incumbent; reproduces exp-001 exactly (#23) |
+| **P1 ego** (15×15 egocentric crop) | 81.5 / 82.1 / 58.9 | 76.7 / 77.2 / 37.8 | 54.4 / 57.8 / 8.9 | **Accepted** vs P0 (worst-preset deficit .476 → .322, #23) |
+| **P3 adv-norm + separate clipping** (legacy actor) | 73.3 / 79.3 / 47.8 | 72.2 / 74.7 / 25.6 | 46.1 / 52.1 / 1.1 | **Accepted standalone** vs P0 (deficit .397, #23) |
+| **P2 ego+directional** | 83.0 / 86.5 / 65.6 | 54.4 / 64.8 / 16.7 | 31.3 / 39.6 / 1.1 | **Rejected — oscillation:** 88.8% two-step reversals, coverage frozen at .400 from ≤25% of the budget — the drone keeps going back and forth instead of staying with one route (#23). Note its `default` numbers are the best of any variant; the rejection is on the hard presets |
+| **P4 GAE 0.995/0.975** | 58.9 / 74.7 / 24.4 | 59.8 / 67.6 / 16.7 | 27.6 / 37.1 / 0.0 | **Rejected — worse everywhere** (#23) |
+| **P6 critic summaries** | 77.4 / 80.1 / 53.3 | 62.2 / 68.2 / 22.2 | 41.3 / 46.7 / 3.3 | **Rejected — hard_medium safeguard breach** (#23) |
+| **P1+P3 combo** | 80.0 / 80.6 / 62.2 | 78.4 / 80.7 / 36.7 | 60.0 / 66.8 / 2.2 | **Rejected vs P1 — completion-safeguard breach:** better detection/coverage and deficit (.301 vs P1's .322), but `hard_large` completion fell 8.9% → 2.2%, breaching the 5-point safeguard (#23) |
+
+Reading the table honestly:
+
+- **P1 is the accepted campaign candidate.** On `hard_large` validation it lifts detection 33.9% → 54.4%, coverage 41.6% → 57.8%, and completion 0.0% → 8.9% over P0. It is not the documented default (§5), and its own held-out test figures are reported second, labelled, in §5.5.
+- **P3 helps on its own but not stacked.** P3 was accepted standalone against P0, yet the P1+P3 combination was rejected against P1 because `hard_large` completion dropped from 8.9% to 2.2% — detection and coverage improved while finishing whole missions got worse.
+- **The large-map completion gap remains large for every variant.** Even the best `hard_large` completion in the table (P1, 8.9%) is far below the Baseline explorer validation target of 60.0%. §6.3 states this gap plainly with its likely causes: a reactive learned policy versus a planning Baseline explorer, and detection-first checkpoint selection that does not reward completing missions.
+- **Rejections are findings, not omissions.** P2's diagnosed oscillation (88.8% two-step reversals), P4 being worse everywhere, and P6's `hard_medium` safeguard breach are the recorded reasons each variant was rejected (#23); §10 turns the P2 symptom into a future-work direction (cheap memory inputs).
+
 ## 4. Held-out evaluation protocol
 
-- **Methods:** the Part 1 baseline explorer and all nine validation-selected checkpoints (3 presets × training seeds 0, 1, 2).
-- **Test scenarios:** untouched test seeds `10000–10099`, exactly 100 scenarios per preset per method; baseline and learned methods run on identical seeds. No retraining, tuning, or checkpoint selection uses test scenarios.
+- **Methods:** the Part 1 Baseline explorer and all nine legacy validation-selected checkpoints (3 presets × training seeds 0, 1, 2) for the HEADLINE tables; the accepted campaign candidate P1 was additionally evaluated on the same test scenarios and is reported second, labelled, in §5.5.
+- **Test scenarios:** test seeds `10000–10099`, exactly 100 scenarios per preset per method; baseline and learned methods run on identical seeds. **Disclosure:** these test scenarios were never used for training, tuning, or checkpoint selection; they were previously evaluated historically for earlier policies, and that historical use is disclosed here, in the executive summary, and wherever held-out figures appear. They are not pristine or never-before-seen in the strong sense, and this report does not claim otherwise.
 - **Learning actions:** greedy deterministic argmax. Part 1 metrics formulas and environment rules are unchanged.
 - **Aggregation:** baseline and each per-training-seed row report mean ± **population standard deviation across that method's 100 test episodes**. The learned seed-aggregate row reports mean ± population standard deviation **across per-training-seed episode means** (training-seed variability); non-finite per-seed means are omitted from that aggregate. Mission efficiency averages only episodes that found all survivors; the excluded column counts episodes omitted; for the seed-aggregate row, excluded counts are totals over 300 episodes. The pooled over-300-episode learned summaries are in `comparison_table.csv`/`final_evaluation_summary.json`. Reproduction command:
 
@@ -192,43 +226,45 @@ uv run python scripts/run_final_evaluation.py \
 
 ## 5. Held-out baseline-vs-learned comparison
 
-The tables below reproduce the recorded `results/final_evaluation/comparison_table.md` numbers (also in [`docs/part-2-evaluation.md`](part-2-evaluation.md)). Test seeds are 10000–10099.
+**Headline integrity:** the main tables in this section (§§5.1–5.4) are the **legacy documented-default policy — HEADLINE** results (`configs/training_default.yaml`, learning rate 0.0003). They are labelled "Legacy learned" below so they cannot be mistaken for the campaign candidate. The accepted campaign candidate **P1 ego** is reported **second, in §5.5, labelled as a candidate**: P1 is not the documented default, and adopting it as the default would be a separate maintainer decision. **Test-split disclosure:** the 100 test scenarios per preset (seeds 10000–10099) were never used for training, tuning, or checkpoint selection; they were previously evaluated historically for earlier policies, as disclosed in §4 — including for the P1 figures in §5.5.
 
-### 5.1 Preset `default` (16×16, wall density 0.15, 3 drones, 3 survivors, sensor radius 3, step limit 200)
+The headline tables below reproduce the recorded `results/final_evaluation/comparison_table.md` numbers (also in [`docs/part-2-evaluation.md`](part-2-evaluation.md)). Test seeds are 10000–10099.
+
+### 5.1 Preset `default` — legacy documented-default (HEADLINE) (16×16, wall density 0.15, 3 drones, 3 survivors, sensor radius 3, step limit 200)
 
 | Method | Episodes | Excluded (mission efficiency) | Survivor detection rate | Exploration coverage | Mission efficiency (steps) | Redundant exploration | Collision frequency |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | Baseline explorer | 100 | 32/100 | 0.797 ± 0.340 | 0.797 ± 0.151 | 24.26 ± 12.54 | 0.938 ± 0.057 | 195.46 ± 258.64 |
-| Learned seed 0 | 100 | 49/100 | 0.743 ± 0.316 | 0.790 ± 0.119 | 20.45 ± 14.53 | 0.945 ± 0.060 | 55.66 ± 118.58 |
-| Learned seed 1 | 100 | 57/100 | 0.747 ± 0.254 | 0.801 ± 0.119 | 21.37 ± 15.22 | 0.952 ± 0.059 | 33.05 ± 72.93 |
-| Learned seed 2 | 100 | 29/100 | 0.863 ± 0.236 | 0.807 ± 0.120 | 20.83 ± 13.24 | 0.925 ± 0.065 | 45.45 ± 110.54 |
-| Learned (mean ± std across training seeds) | 300 | 135/300 | 0.784 ± 0.056 | 0.799 ± 0.007 | 20.88 ± 0.38 | 0.941 ± 0.011 | 44.72 ± 9.24 |
+| Legacy learned seed 0 | 100 | 49/100 | 0.743 ± 0.316 | 0.790 ± 0.119 | 20.45 ± 14.53 | 0.945 ± 0.060 | 55.66 ± 118.58 |
+| Legacy learned seed 1 | 100 | 57/100 | 0.747 ± 0.254 | 0.801 ± 0.119 | 21.37 ± 15.22 | 0.952 ± 0.059 | 33.05 ± 72.93 |
+| Legacy learned seed 2 | 100 | 29/100 | 0.863 ± 0.236 | 0.807 ± 0.120 | 20.83 ± 13.24 | 0.925 ± 0.065 | 45.45 ± 110.54 |
+| Legacy learned (mean ± std across training seeds) | 300 | 135/300 | 0.784 ± 0.056 | 0.799 ± 0.007 | 20.88 ± 0.38 | 0.941 ± 0.011 | 44.72 ± 9.24 |
 
-### 5.2 Preset `hard_medium` (20×20, wall density 0.15, 4 drones, 5 survivors, sensor radius 2, step limit 100)
+### 5.2 Preset `hard_medium` — legacy documented-default (HEADLINE) (20×20, wall density 0.15, 4 drones, 5 survivors, sensor radius 2, step limit 100)
 
 | Method | Episodes | Excluded (mission efficiency) | Survivor detection rate | Exploration coverage | Mission efficiency (steps) | Redundant exploration | Collision frequency |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | Baseline explorer | 100 | 44/100 | 0.772 ± 0.305 | 0.755 ± 0.180 | 59.86 ± 24.90 | 0.949 ± 0.037 | 175.48 ± 132.91 |
-| Learned seed 0 | 100 | 97/100 | 0.384 ± 0.269 | 0.524 ± 0.145 | 24.00 ± 7.26 | 0.976 ± 0.016 | 70.11 ± 88.18 |
-| Learned seed 1 | 100 | 85/100 | 0.562 ± 0.287 | 0.621 ± 0.163 | 34.93 ± 18.18 | 0.962 ± 0.041 | 22.68 ± 47.39 |
-| Learned seed 2 | 100 | 85/100 | 0.582 ± 0.286 | 0.628 ± 0.142 | 28.80 ± 19.57 | 0.959 ± 0.041 | 30.46 ± 46.93 |
-| Learned (mean ± std across training seeds) | 300 | 267/300 | 0.509 ± 0.089 | 0.591 ± 0.048 | 29.24 ± 4.47 | 0.966 ± 0.008 | 41.08 ± 20.77 |
+| Legacy learned seed 0 | 100 | 97/100 | 0.384 ± 0.269 | 0.524 ± 0.145 | 24.00 ± 7.26 | 0.976 ± 0.016 | 70.11 ± 88.18 |
+| Legacy learned seed 1 | 100 | 85/100 | 0.562 ± 0.287 | 0.621 ± 0.163 | 34.93 ± 18.18 | 0.962 ± 0.041 | 22.68 ± 47.39 |
+| Legacy learned seed 2 | 100 | 85/100 | 0.582 ± 0.286 | 0.628 ± 0.142 | 28.80 ± 19.57 | 0.959 ± 0.041 | 30.46 ± 46.93 |
+| Legacy learned (mean ± std across training seeds) | 300 | 267/300 | 0.509 ± 0.089 | 0.591 ± 0.048 | 29.24 ± 4.47 | 0.966 ± 0.008 | 41.08 ± 20.77 |
 
-### 5.3 Preset `hard_large` (24×24, wall density 0.20, 4 drones, 6 survivors, sensor radius 2, step limit 150)
+### 5.3 Preset `hard_large` — legacy documented-default (HEADLINE) (24×24, wall density 0.20, 4 drones, 6 survivors, sensor radius 2, step limit 150)
 
 | Method | Episodes | Excluded (mission efficiency) | Survivor detection rate | Exploration coverage | Mission efficiency (steps) | Redundant exploration | Collision frequency |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | Baseline explorer | 100 | 47/100 | 0.792 ± 0.275 | 0.773 ± 0.190 | 98.66 ± 32.78 | 0.956 ± 0.029 | 283.01 ± 188.69 |
-| Learned seed 0 | 100 | 100/100 | 0.288 ± 0.218 | 0.385 ± 0.113 | `n/a` | 0.986 ± 0.004 | 82.34 ± 112.22 |
-| Learned seed 1 | 100 | 99/100 | 0.318 ± 0.240 | 0.411 ± 0.129 | 10.00 ± 0.00 | 0.983 ± 0.019 | 27.66 ± 59.28 |
-| Learned seed 2 | 100 | 98/100 | 0.435 ± 0.264 | 0.520 ± 0.138 | 67.50 ± 0.50 | 0.979 ± 0.008 | 93.39 ± 107.30 |
-| Learned (mean ± std across training seeds) | 300 | 297/300 | 0.347 ± 0.063 | 0.439 ± 0.058 | 38.75 ± 28.75 | 0.982 ± 0.003 | 67.80 ± 28.74 |
+| Legacy learned seed 0 | 100 | 100/100 | 0.288 ± 0.218 | 0.385 ± 0.113 | `n/a` | 0.986 ± 0.004 | 82.34 ± 112.22 |
+| Legacy learned seed 1 | 100 | 99/100 | 0.318 ± 0.240 | 0.411 ± 0.129 | 10.00 ± 0.00 | 0.983 ± 0.019 | 27.66 ± 59.28 |
+| Legacy learned seed 2 | 100 | 98/100 | 0.435 ± 0.264 | 0.520 ± 0.138 | 67.50 ± 0.50 | 0.979 ± 0.008 | 93.39 ± 107.30 |
+| Legacy learned (mean ± std across training seeds) | 300 | 297/300 | 0.347 ± 0.063 | 0.439 ± 0.058 | 38.75 ± 28.75 | 0.982 ± 0.003 | 67.80 ± 28.74 |
 
 For `hard_large` mission efficiency, seed 0 has no completed test episode (`100/100` excluded, per-seed mean `n/a`); seed 1 has one completed episode and seed 2 has two, so the seed aggregate uses only those two finite seed means (`finite_training_seed_count = 2` in `seed_variability.csv`). Treat 38.75 ± 28.75 and the low per-seed efficiencies as conditional on extremely rare completions, not directly comparable to baseline's 53 completions.
 
-### 5.4 Training-seed variability summary
+### 5.4 Training-seed variability summary (legacy documented-default — HEADLINE)
 
-From `results/final_evaluation/seed_variability.csv` (per-seed means across 100 test episodes; aggregate over finite seeds):
+From `results/final_evaluation/seed_variability.csv` (per-seed means across 100 test episodes; aggregate over finite seeds). "Learned" in this table means the legacy documented-default policy only:
 
 | Preset | Metric | Baseline | Learned seed 0 | Learned seed 1 | Learned seed 2 | Seed aggregate (mean ± std) | Finite seeds |
 |---|---|---:|---:|---:|---:|---:|---:|
@@ -250,7 +286,25 @@ From `results/final_evaluation/seed_variability.csv` (per-seed means across 100 
 
 Training-seed spread is large relative to some differences (for example `default` detection spans 0.743–0.863 across seeds, and `hard_medium` seed 0 is much weaker than seeds 1–2), showing that three seeds give only coarse variability estimates. The full per-episode records are in `results/final_evaluation/per_preset/<preset>_test_comparison_episodes.csv`; pooled learned summaries across all 300 training-seed episodes are in `final_evaluation_summary.json`.
 
+### 5.5 P1 held-out test — second, labelled candidate (not the documented default)
+
+P1 ego, the accepted campaign candidate from §3.3, was also evaluated on the held-out test scenarios (100 scenarios per preset). It is shown **second** here, after the legacy HEADLINE tables, and labelled as a candidate: **P1 is not the documented default** policy. **Disclosure for these figures:** the test scenarios were never used for training, tuning, or checkpoint selection; they were previously evaluated historically for earlier policies (§4), and that historical use applies to this P1 evaluation too.
+
+| Preset | P1 survivor detection rate | P1 exploration coverage |
+|---|---:|---:|
+| `default` | .791 | .803 |
+| `hard_medium` | .772 | .771 |
+| `hard_large` | .538 | .592 |
+
+Flags that must travel with this table:
+
+- **Detection/coverage only.** Issue #23 publishes no P1 test completion, mission efficiency, collision frequency, or per-seed figures, so **no completion value is reported for P1 on the test split in this report and none has been invented**. Where a P1 completion figure exists in this report it is the *validation* figure in §3.3 (for example `hard_large` 8.9%), which is a different split.
+- **Still below the Baseline explorer overall.** Against the legacy Baseline explorer test rows in §§5.1–5.3, P1 detection/coverage are at or slightly above baseline on `default` coverage (.803 vs .797) and `hard_medium` (.772/.771 vs .772/.755), slightly below on `default` detection (.791 vs .797), and well below on `hard_large` (.538 vs .792 detection; .592 vs .773 coverage). Issue #23 records that the headline criteria were not met. On `hard_large` detection the gap is −25.4 points (.792 − .538); #23 also states a −47.3-point completion gap on `hard_large`, reported here only as #23's stated gap because #23 does not publish P1's own test completion figure (§8 on sourcing).
+- **Source:** issue #23 (corroborated by the closing comment on issue #22); issue-only figures with no committed P1 final-evaluation artifact in this repository (§8).
+
 ## 6. Success and failure-case analysis
+
+Sections 6.1–6.2 describe the legacy documented-default (HEADLINE) policy unless a campaign variant is named; campaign-variant evidence is in §3.3 and §6.3.
 
 ### 6.1 What the learned policies do well
 
@@ -265,25 +319,70 @@ Training-seed spread is large relative to some differences (for example `default
 - **Severe weak seeds:** `hard_medium` seed 0 (97/100 excluded, detection 0.384, coverage 0.524) and `hard_large` seeds 0/1 (100/100 and 99/100 excluded, detection 0.288/0.318) failed to learn reliable search within 300,000 steps. `hard_medium` seed 0's selected checkpoint was an early validation spike at 120,320 steps; after that validation dropped to 0.327 at 300,000. `hard_large` seed 0 similarly selected step 120,320 and fell to 0.233 by 300,000. This is a combination of weak optimization/limited budget on harder maps and noisy validation selection; the held-out evaluation exposes that the selected spikes did not generalize.
 - **Early validation collapse / passive phases:** logs show checks where detection is 0 and collisions are 0 with flat coverage (for example `default` seed 1 at 20,480–60,416 steps; `hard_medium` seed 1 at 20,480–40,448 steps; `hard_large` seed 1/2 early steps). This pattern is consistent with the policy temporarily preferring staying/very cautious movement to avoid the −0.5 collision penalty and −0.01 step cost rather than exploring for uncertain future +10 survivor rewards. Later training recovered in several of these runs, but not all runs fully escaped weak behaviour.
 
+### 6.3 The large-map completion gap, stated plainly
+
+The weakest result in this project is completion on the large map (`hard_large`): finishing a mission means finding *all* survivors before the step limit, and the learned policies rarely finish there.
+
+- **Legacy headline (held-out test, §5.3):** the legacy learned policy completed 3 of 300 episodes across its three training seeds (297/300 excluded from mission efficiency — i.e. a derived 1.0% completion, derived from the excluded counts), versus the Baseline explorer completing 53 of 100 (47/100 excluded; derived 53%). No `hard_large` test seed exists where a legacy learned policy completed a mission the Baseline explorer missed (§6.2).
+- **Campaign validation (§3.3):** `hard_large` completion was 0.0% for P0 control, 8.9% for the accepted candidate P1, 1.1% for P3 standalone, and 2.2% for the rejected P1+P3 combination — all far below the Baseline explorer validation target of 60.0%. P1's held-out test completion figure is not published in #23 and is not reported here (§5.5); the gap is real on validation numbers alone.
+- **Likely cause 1 — a reactive policy versus a planning explorer.** In plain words, the learned actor is reactive: at each step it looks at its current sensor window and its private memory snapshot and picks the next move, without working out a multi-step route. The Baseline explorer instead plans: it runs a breadth-first search over the cells that drone knows are open in its private memory, finds the nearest frontier (a seen open cell next to a cell that drone has not seen yet), and takes the first step of that planned path. On a small map a reactive rule can get by; on the large map, with longer routes and more chances to revisit covered cells, the reactive policy wastes steps — the campaign's P2 diagnostics (88.8% two-step reversals, §3.3) are the extreme version of the same symptom — and the episode ends at the step limit with survivors still unfound.
+- **Likely cause 2 — detection-first checkpoint selection.** Checkpoints are chosen detection-first (§1.5): survivor detection rate first, coverage second, mission efficiency third, and completion not at all. A checkpoint can therefore be selected for finding a larger share of survivors on average while rarely finishing a whole mission. The campaign shows this directly: for P1+P3, #23 records that the selected `hard_large` checkpoints completed 2/90 validation missions versus 6/90 for the same runs' final checkpoints, and the combination was rejected precisely because its `hard_large` completion fell to 2.2% despite better detection and coverage (§3.3). Selecting for detection/coverage first is a defensible rule, but on `hard_large` it is misaligned with completion.
+
+These are likely contributors, not proven isolated causes: no ablation in the headline runs or the campaign separates planning, memory, and selection effects (§7, item 1). What is not in doubt is the gap itself, on test numbers for the legacy policy and on validation numbers for every campaign variant.
+
 ## 7. Limitations and threats to validity
 
-1. **Learned policies trail the baseline on the main task metrics.** The comparison is honest and negative for the learned method on held-out detection on all presets and on coverage on `hard_medium`/`hard_large` (coverage on `default` is at approximate parity: learned aggregate 0.799 vs baseline 0.797). The hand-written frontier explorer has exact breadth-first path planning over its private memory, whereas the learned feedforward actor has no recurrence, communication, or explicit planning; no ablation isolates which limitation dominates.
+1. **Learned policies trail the baseline on the main task metrics.** For the legacy documented-default (HEADLINE) policy the comparison is honest and negative on held-out detection on all presets and on coverage on `hard_medium`/`hard_large` (coverage on `default` is at approximate parity: learned aggregate 0.799 vs baseline 0.797). The accepted campaign candidate P1 improves validation substantially (§3.3) and its held-out detection/coverage are closer (§5.5), but issue #23 records that the headline criteria were still not met against the Baseline explorer, most sharply on `hard_large`. The hand-written frontier explorer has exact breadth-first path planning over its private memory, whereas the learned feedforward actor has no recurrence, communication, or explicit planning; no ablation isolates which limitation dominates (§6.3 names the likely contributors).
 2. **Only three training seeds.** Population std across three seeds is a coarse variability estimate, especially when one seed is an outlier (e.g., `hard_medium` seed 0, `default` seed 2). More seeds would be needed to estimate seed variability reliably.
-3. **Validation selection noise.** Each validation check uses only 30 scenarios, and the reported checkpoint is the lexicographically best of 16 checks. Early spikes can be selected and fail to generalize (e.g., `hard_medium` seed 0 and `hard_large` seed 0); validation means likely overstate expected performance. Test scenarios were not used for selection, so held-out estimates remain valid for the selected checkpoints, but they evaluate a noisy selection procedure.
+3. **Validation selection noise.** Each validation check uses only 30 scenarios, and the reported checkpoint is the lexicographically best of 16 checks. Early spikes can be selected and fail to generalize (e.g., `hard_medium` seed 0 and `hard_large` seed 0); validation means likely overstate expected performance. Test scenarios were not used for selection, so held-out estimates remain valid for the selected checkpoints, but they evaluate a noisy selection procedure. The selection rule is also detection-first (§1.5): completion is not a selection criterion, which §6.3 identifies as a likely contributor to the `hard_large` completion gap.
 4. **Mission efficiency is conditional and can be misleading across methods.** It averages only episodes where all survivors were found, so methods with fewer completions have a different, highly selected subset. For `hard_medium` learned mission efficiency looks lower/better than baseline (29.24 vs 59.86) despite far fewer completions (learned 33/300 episodes, 11%, vs baseline 56/100 episodes, 56%); for `hard_large`, only 3 learned episodes completed across 300, seed 0 has `n/a`, and the seed aggregate uses only finite seeds 1 and 2. Excluded counts must be read with efficiency.
 5. **Finite test sample and high episode variance.** 100 test scenarios per preset per method still show large per-episode standard deviations (e.g., `default` baseline detection std 0.340), and per-seed results vary substantially. No statistical significance tests were performed; these are descriptive summaries.
-6. **No test-scenario tuning or selection.** This is a deliberate validity safeguard, but it means checkpoint hyperparameters/architecture were not tuned at all beyond the committed defaults and validation selection; no hyperparameter sweep, reward shaping, or architecture ablation was attempted (out of scope).
-7. **Fixed 300,000-step budget is throughput-driven, not convergence-driven.** Validation curves were still fluctuating or improving at 300,000 for several runs, and harder presets remained weak. A longer budget, more environments, or different hyperparameters might improve results but were not tested; the budget is configurable.
-8. **Design scope limits.** One policy per preset (no cross-preset generalist), no inter-drone communication or shared memory, no line-of-sight, no recurrent policy (private memory only encodes observed cells), no action masking, no IPPO/other algorithm comparison. Results apply only to this simulator and evaluation protocol.
+6. **Test-split hygiene, with historical use disclosed.** Test scenarios were never used for training, tuning, or checkpoint selection. They were previously evaluated historically for earlier policies — including the P1 held-out evaluation in §5.5 — so they are not pristine or never-before-seen, and this report repeats that disclosure wherever held-out figures appear (§4, §5). Separately, a contract-clean architecture and hyperparameter campaign *was* attempted after the legacy runs (issues #22/#23: P0–P6 and P1+P3, §3.3), accepting P1 and P3 standalone and rejecting the rest with recorded reasons. What that campaign did not attempt stayed outside the contract: reward shaping, recurrent actors, and action masking were excluded by the Part 2 rules for both the headline policy and the campaign.
+7. **Fixed 300,000-step budget is throughput-driven, not convergence-driven.** Validation curves were still fluctuating or improving at 300,000 for several runs, and harder presets remained weak. The campaign in §3.3 also used 300,000 steps per run. A longer budget, more environments, or different hyperparameters might improve results; a longer-budget study is listed as within-rules future work in §10, and the budget remains configurable.
+8. **Design scope limits.** One policy per preset (no cross-preset generalist), no inter-drone communication or shared memory, no line-of-sight, no recurrent policy (private memory only encodes observed cells; P1's egocentric crop in §3.3 is still a feedforward snapshot, not a memory of *when* cells were visited), no action masking, no IPPO/other algorithm comparison. Results apply only to this simulator and evaluation protocol. The out-of-contract slot reserved in §9 is not part of these results.
 9. **Hardware/device scope.** Full training measurements come from one RTX 4060 Ti 16 GB host (`torch 2.16.0+cu132`); timings would differ on other GPUs/CPU. Final evaluation was run deterministically on CPU; greedy argmax actions are documented device-agnostic but no cross-device numerical differences were measured in the recorded artifacts.
 10. **Recorded artifact paths.** Recorded docs from earlier tickets contain absolute paths under the planning repository's `results/` directory; the README and report use relative `results/...` paths from the repository root. Generated result artifacts (checkpoints, logs, plots, GIFs) remain git-ignored under `results/`.
+11. **Campaign figures are issue-only.** The campaign percentages in §3.3 and the P1 held-out test figures in §5.5 are sourced to recorded issues #22/#23 and cannot be recomputed from committed artifacts in this repository (§8). Variant verdicts and diagnoses (for example P2's oscillation) rest on the same recorded issues. This is a provenance limit, stated plainly rather than hidden: the configs and aggregation scripts needed to regenerate the campaign are committed, the aggregate outputs are not.
 
 ## 8. Reproducibility and deliverables map
 
 - **Reproduction commands:** [`README.md`](../README.md) — setup, hardware, benchmark, all nine training runs, final evaluation, baseline/learned playback, tests.
 - **Benchmark and actual training runs:** [`docs/part-2-training-runs.md`](part-2-training-runs.md), `results/training_benchmark.json`, `results/training_runs_summary.json`, `results/train_<preset>_seed_<seed>/`.
 - **Evaluation protocol and generated tables:** [`docs/part-2-evaluation.md`](part-2-evaluation.md), `results/final_evaluation/comparison_table.md`, `comparison_table.csv`, `seed_variability.csv`, `per_training_seed_summary.csv`, `per_preset/`, `plots/`.
+- **Contract-clean campaign (issues #22/#23):** configs in `configs/experiments/{p0_control,p1_ego,p2_ego_directional,p3_advnorm,p4_gae,p5_rollout,p6_critic_summary,p13_ego_advnorm}.yaml` (P1's single change from P0 is `actor_architecture: legacy → ego` at a learning rate of 0.0006); aggregation and diagnostics in `scripts/aggregate_campaign.py` and `scripts/diagnose_validation.py`; held-out evaluation via `scripts/run_final_evaluation.py`. **Campaign-number sourcing, stated plainly:** the percentages in §3.3 and the P1 held-out test figures in §5.5 come from the recorded campaign outcome in issue #23, with verdicts corroborated by the closing comment on issue #22 — issue-only figures, not from a committed campaign aggregate or P1 final-evaluation summary (none is committed in this repository; generated `results/` artifacts are git-ignored). A reader can therefore trace every campaign number to a recorded issue and can regenerate the campaign from the committed configs and scripts, but cannot recompute the recorded percentages from committed artifacts alone.
+- **This report:** `docs/part-2-report.md`, mirrored as `docs/part-2-report.docx` in the maintainer-supplied template format (COMSATS cover page, then the same sections, tables, and numbers as this markdown).
 - **RL primer:** [`docs/rl-primer.md`](rl-primer.md).
 - **Slides:** [`docs/part-2-slides.md`](part-2-slides.md).
 - **ADRs:** [`docs/adr/0001-custom-simulator-and-uv.md`](adr/0001-custom-simulator-and-uv.md), [`docs/adr/0002-mappo-pytorch.md`](adr/0002-mappo-pytorch.md).
 - **Verification:** `uv run pytest` passes the Part 1 and Part 2 test suites without requiring a GPU.
+
+## 9. Side experiment (out of contract) — placeholder
+
+> **Out-of-contract label:** this slot is reserved for a side experiment that sits **outside the ADR-0002 contract** and outside the Part 2 rules under which the headline policy (§§5.1–5.4) and the contract-clean campaign (§3.3) were run. Nothing in this section is a headline result, and no headline figure in this report depends on it.
+
+**Collision caveat (must travel with any future content here):** if a masking-style side experiment is ever reported here, its collision reductions will be partly **by construction** — illegal moves are removed from the choices before the policy picks one, so fewer collisions would not, by itself, show that a learned policy had learned to avoid collisions on its own. Any future figures in this slot must be read with that caveat printed alongside them.
+
+**Status: placeholder — no results are reported here yet.** This section intentionally contains no figures, no table, and no verdict. Ticket #33 owns this slot and will fill it, in both the markdown and the template-format document, only with content agreed for viva use; until then the slot stays empty by design so the report is viva-ready in either state.
+
+## 10. Future work (in issue #23 order)
+
+Future work is ranked exactly as recorded in issue #23. In plain words first: the list starts with the one change that needs formal permission (crossing out illegal buttons consistently), then cheap ways to give the drone a better memory of where it has just been, and only then the more expensive or riskier ideas.
+
+**Ranked options, requiring separate approval where noted:**
+
+1. **Consistent legal-move masking (needs spec approval first).** Crossing out illegal buttons — moves into a known wall, off the map, or into a currently occupied cell — the same way during training rollouts, PPO updates, and greedy use, instead of only at use time. This is the highest-value experiment in #23 *if* formally approved: it needs an amendment to the Part 2 specification, superseding ADR-0002, and matching updates to the README, methodology, report, evaluation docs, and policy-contract tests. Staying still and ordinary same-target conflicts stay as they are, and environment collision rules do not change. Until that approval exists, this report makes no masking claim (§9 is where any side experiment would live, labelled out of contract).
+2. **Cheap memory inputs first:** previous displacement (where the drone has just moved from) and a short visit-recency history (which cells were visited recently), added before any GRU is considered. Private memory today records *that* a cell was seen, not *when*, so the actor cannot tell a just-traversed corridor from one observed long ago — the P2 oscillation in §3.3 (88.8% two-step reversals) is the recorded symptom this targets.
+3. **GRU / recurrent actor, only after the cheap inputs.** A recurrent actor that carries a hidden state over time is the expensive follow-up: sequence-aware PPO, episode resets, and hidden-state checkpointing. #23 ranks it after the cheap memory inputs, not instead of them.
+4. **Imitation pretraining, then PPO fine-tuning.** Pretrain on Baseline explorer demonstrations from training scenarios only, then fine-tune with PPO as now. Inference must never call the Baseline explorer (that would be a concealed hybrid, not a learned policy), and the demonstration cost must be documented.
+5. **Reward shaping / individual bonuses.** Plausible but riskier: a private novelty bonus can reward redundant exploration by the team. #23 ranks this only after masking and memory work.
+6. **Completion-aware checkpoint selection.** Revise the detection-first selection rule (§1.5, §6.3) so that finishing whole missions counts directly, while preserving the original selector for historical comparison. This needs a spec change and care against overfitting noisy completion counts on 30 validation scenarios; #23 records real misalignment (selected `hard_large` checkpoints completing fewer validation missions than final checkpoints, §6.3) but warns the counts are small.
+
+**Within-rules options (listed separately — no spec extension needed):**
+
+- **Decompose P3 on P1:** run P1 + advantage normalization only, and P1 + separate clipping only, because the P1+P3 combination changed two mechanisms at once (§3.3) and its completion losses need isolating.
+- **Larger egocentric crop:** try a larger crop (21×21) before widening the ego branch further, versioning the architecture so old checkpoints stay loadable.
+- **Narrow P1 tuning at a gentler learning rate:** learning rate 3e-4 / 4.5e-4 against the campaign's 6e-4, then at most one entropy change — no factorial sweeps against the same 30 validation scenarios.
+- **Longer budget study:** a 450k budget study first (#23), reporting throughput, elapsed time, and validation opportunities, proceeding to any larger budget only on sustained multi-seed late improvement.
+- Skip P5 (longer rollouts) as already recorded, and treat rotation-equivariant scoring and preset curriculum only as stretch items with newly bounded scope.
+
+**Replication protocol (adopt prospectively, never retroactively).** Issue #23 recommends adding a *replication-required* acceptance outcome: when a candidate improves the overall deficit substantially but narrowly fails a low-count safeguard — pooled completion over 30 shared scenarios × 3 seeds, where one mission is about 1.11 points — additional matched training seeds are predeclared, all results are retained, and paired scenario outcomes are examined. Thresholds are not weakened and the P1+P3 combination is not retroactively promoted after seeing results; any replication runs under a newly bounded, predeclared follow-up, with the test split kept out of tuning.
