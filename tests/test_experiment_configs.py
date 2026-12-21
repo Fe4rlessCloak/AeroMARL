@@ -30,6 +30,12 @@ EXPECTED_DIFFS = {
     "p4_gae.yaml": {"discount": 0.995, "gae_lambda": 0.975},
     "p5_rollout.yaml": {"num_envs": 4, "rollout_steps": 128},
     "p6_critic_summary.yaml": {"critic_architecture": "summary"},
+    # Round-2 stack of the two changes accepted vs P0 (ego + adv-norm/clipping).
+    "p13_ego_advnorm.yaml": {
+        "actor_architecture": "ego",
+        "normalize_advantages": True,
+        "separate_grad_clipping": True,
+    },
 }
 
 
@@ -37,7 +43,7 @@ def load_experiment(filename: str) -> TrainingConfig:
     return load_training_config(EXPERIMENTS_DIR / filename)
 
 
-def test_experiment_file_set_is_exactly_p0_to_p6():
+def test_experiment_file_set_is_exactly_p0_to_p6_plus_round2_stack():
     on_disk = {path.name for path in EXPERIMENTS_DIR.glob("*.yaml")}
     assert on_disk == set(EXPECTED_DIFFS)
 
