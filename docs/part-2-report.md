@@ -356,13 +356,16 @@ These are likely contributors, not proven isolated causes: no ablation in the he
 - **ADRs:** [`docs/adr/0001-custom-simulator-and-uv.md`](adr/0001-custom-simulator-and-uv.md), [`docs/adr/0002-mappo-pytorch.md`](adr/0002-mappo-pytorch.md).
 - **Verification:** `uv run pytest` passes the Part 1 and Part 2 test suites without requiring a GPU.
 
-## 9. Side experiment (out of contract) — placeholder
+## 9. Side experiment (out of contract) — historical fallback
 
-> **Out-of-contract label:** this slot is reserved for a side experiment that sits **outside the ADR-0002 contract** and outside the Part 2 rules under which the headline policy (§§5.1–5.4) and the contract-clean campaign (§3.3) were run. Nothing in this section is a headline result, and no headline figure in this report depends on it.
+> **Out-of-contract label:** **Out-of-contract side experiment — outside the ADR-0002 / Part 2 spec contract (no action masking allowed there); side experiment only, not a headline result.** Nothing in this section is a headline result, and no headline figure in this report depends on it. This section reports the historical fallback (state (b) chosen for ticket #33) in place of the masked-campaign results, which have not run before the freeze.
 
-**Collision caveat (must travel with any future content here):** if a masking-style side experiment is ever reported here, its collision reductions will be partly **by construction** — illegal moves are removed from the choices before the policy picks one, so fewer collisions would not, by itself, show that a learned policy had learned to avoid collisions on its own. Any future figures in this slot must be read with that caveat printed alongside them.
-
-**Status: placeholder — no results are reported here yet.** This section intentionally contains no figures, no table, and no verdict. Ticket #33 owns this slot and will fill it, in both the markdown and the template-format document, only with content agreed for viva use; until then the slot stays empty by design so the report is viva-ready in either state.
+- **Validation split, legacy architecture:** hard_large survivor detection: exp-002 **36.3% → exp-003 63.1% (+26.8 pts)**.
+- exp-002 = greedy-only masking (crossing out illegal buttons only when acting); exp-003 = consistent masking in rollouts + PPO updates (crossing out illegal buttons the same way in training and acting). The comparison isolates **where** the mask is applied, not masking-vs-nothing.
+- **Confounds:** legacy (pre-P1-ego) architecture; the exp-001 learning-rate predecessor in the lineage (3e-4→6e-4); and the greedy-only predecessor (exp-002). Labelled validation, legacy architecture — not the headline policy.
+- **Collision caveat:** collision reductions under masking are partly **by construction** — illegal moves are crossed out before the policy chooses, so fewer collisions do not by themselves show learned collision avoidance.
+- Context: even masked exp-004 hard_large completion was **13.3%** vs BaselineExplorer **60.0%** (validation) — masking alone did not solve completion.
+- Source: issue #22 Part C historical validation, restated in issue #23.
 
 ## 10. Future work (in issue #23 order)
 
@@ -370,7 +373,7 @@ Future work is ranked exactly as recorded in issue #23. In plain words first: th
 
 **Ranked options, requiring separate approval where noted:**
 
-1. **Consistent legal-move masking (needs spec approval first).** Crossing out illegal buttons — moves into a known wall, off the map, or into a currently occupied cell — the same way during training rollouts, PPO updates, and greedy use, instead of only at use time. This is the highest-value experiment in #23 *if* formally approved: it needs an amendment to the Part 2 specification, superseding ADR-0002, and matching updates to the README, methodology, report, evaluation docs, and policy-contract tests. Staying still and ordinary same-target conflicts stay as they are, and environment collision rules do not change. Until that approval exists, this report makes no masking claim (§9 is where any side experiment would live, labelled out of contract).
+1. **Consistent legal-move masking (needs spec approval first).** Crossing out illegal buttons — moves into a known wall, off the map, or into a currently occupied cell — the same way during training rollouts, PPO updates, and greedy use, instead of only at use time. This is the highest-value experiment in #23 *if* formally approved: it needs an amendment to the Part 2 specification, superseding ADR-0002, and matching updates to the README, methodology, report, evaluation docs, and policy-contract tests. Staying still and ordinary same-target conflicts stay as they are, and environment collision rules do not change. Until that approval exists, this report makes no headline masking claim (§9 reports only the historical out-of-contract side experiment, labelled out of contract).
 2. **Cheap memory inputs first:** previous displacement (where the drone has just moved from) and a short visit-recency history (which cells were visited recently), added before any GRU is considered. Private memory today records *that* a cell was seen, not *when*, so the actor cannot tell a just-traversed corridor from one observed long ago — the P2 oscillation in §3.3 (88.8% two-step reversals) is the recorded symptom this targets.
 3. **GRU / recurrent actor, only after the cheap inputs.** A recurrent actor that carries a hidden state over time is the expensive follow-up: sequence-aware PPO, episode resets, and hidden-state checkpointing. #23 ranks it after the cheap memory inputs, not instead of them.
 4. **Imitation pretraining, then PPO fine-tuning.** Pretrain on Baseline explorer demonstrations from training scenarios only, then fine-tune with PPO as now. Inference must never call the Baseline explorer (that would be a concealed hybrid, not a learned policy), and the demonstration cost must be documented.
