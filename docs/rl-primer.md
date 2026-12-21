@@ -162,4 +162,4 @@ Selected validation performance can still be optimistic because the checkpoint i
 - **Does not** mask actions, remove collisions, or add reward shaping.
 - **Does not** train one generalist policy across presets; each preset has its own trained policy.
 
-For the exact hyperparameters, hardware benchmark, reproduction commands, and recorded numbers, see [`README.md`](../README.md), [`docs/part-2-training-runs.md`](part-2-training-runs.md), [`docs/part-2-evaluation.md`](part-2-evaluation.md), and [`docs/part-2-report.md`](part-2-report.md).
+For the exact hyperparameters, hardware benchmark, reproduction commands, and recorded numbers, see [`README.md`](../README.md), [`docs/part-2-training-runs.md`](part-2-training-runs.md), [`docs/part-2-evaluation.md`](part-2-evaluation.md), and [`docs/semester-project-report.md`](semester-project-report.md).

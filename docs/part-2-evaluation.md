@@ -15,8 +15,10 @@ for the baseline explorer and all selected learned checkpoints (GitHub issue
   (`default`, `hard_medium`, `hard_large` × training seeds `0`, `1`, `2`, nine
   checkpoints total). Each checkpoint was selected by validation metrics from
   the validation split (seeds `5000–5029`) before this evaluation.
-- **Held-out test scenarios:** the untouched test split seeds `10000–10099` —
-  exactly 100 test scenarios per preset per method. Baseline and learned
+- **Held-out test scenarios:** the test split seeds `10000–10099` (never used
+  for training, tuning, or checkpoint selection; previously evaluated
+  historically for earlier policies, so not pristine/never-seen) — exactly
+  100 test scenarios per preset per method. Baseline and learned
   methods run on the exact same test scenario seeds for each preset.
 - **No test leakage:** no retraining, tuning, or checkpoint selection happens
   on test scenarios. Checkpoints are loaded with preset/config compatibility
@@ -85,8 +87,10 @@ Markdown, and PNG artifacts are deterministic and contain no absolute
 output paths (covered by `tests/test_final_evaluation.py`). They are not
 timestamp-free: JSON preserves checkpoint metadata verbatim, including any
 timestamps embedded in the selected checkpoints, so identical checkpoints
-regenerate identical artifacts. This driver only evaluates the untouched
-test split; there is no configurable split option.
+regenerate identical artifacts. This driver only evaluates the test
+split (seeds `10000–10099`; never used for training, tuning, or checkpoint
+selection, but previously evaluated historically for earlier policies — so
+not pristine/never-seen); there is no configurable split option.
 
 ## Artifact layout
 
