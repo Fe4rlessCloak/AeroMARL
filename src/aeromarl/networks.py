@@ -332,6 +332,12 @@ class ActorNetwork(nn.Module):
             + 1
         )
         hidden = self.config.actor_hidden_dim
+        # Dispatch-by-architecture is retained deliberately (construction and
+        # forward branch independently; "ego_directional" is the fallthrough
+        # else-branch): each architecture creates its modules under distinct
+        # names/order, and a shared head builder would risk changing legacy/
+        # ego/directional state-dict keys, shapes, or seeded init order. The
+        # per-architecture branches below are the checkpoint-compat contract.
         if self.config.actor_architecture == "legacy":
             self.action_head = nn.Sequential(
                 nn.Linear(feature_dim, hidden),

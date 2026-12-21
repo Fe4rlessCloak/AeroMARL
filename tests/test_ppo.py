@@ -8,6 +8,7 @@ from aeromarl.config import load_config
 from aeromarl.networks import NetworkConfig
 from aeromarl.policy import LearnedPolicy, action_names
 from aeromarl.ppo import (
+    _normalize_advantages,
     PPOConfig,
     broadcast_advantages,
     clipped_surrogate_loss,
@@ -566,7 +567,9 @@ def test_normalized_advantages_match_manual_normalization_and_keep_targets():
     collector = make_small_policy(seed=5)
     rollout = collect_rollout(collector, steps=3, seed=2)
     raw = rollout["advantages"].clone()
-    manual = (raw - raw.mean()) / raw.std(correction=0).clamp_min(1e-8)
+    # Reference formula: population normalization in float64, cast back.
+    raw64 = raw.detach().to(torch.float64)
+    manual = ((raw64 - raw64.mean()) / raw64.std(correction=0)).to(raw.dtype)
     assert float(manual.var(correction=0)) == pytest.approx(1.0)
     manual_rollout = dict(rollout, advantages=manual)
 
@@ -693,3 +696,106 @@ def test_normalized_constant_and_singleton_advantages_are_finite():
         singleton_result.clip_fraction,
     ):
         assert math.isfinite(value)
+
+
+def test_normalize_advantages_float32_constant_repro_is_all_zeros():
+    # Regression: 512 float32 copies of 0.1 used to normalize to -1.0
+    # (float32 std ~1.49e-08 exceeded the 1e-8 clamp, amplifying the
+    # mean-subtraction residue).
+    result = _normalize_advantages(torch.full((512,), 0.1))
+
+    assert result.dtype == torch.float32
+    assert torch.isfinite(result).all()
+    assert torch.equal(result, torch.zeros(512))
+
+
+@pytest.mark.parametrize("dtype", (torch.float16, torch.float32, torch.float64))
+def test_normalize_advantages_constant_and_singleton_are_finite_zeros(dtype):
+    # Float16 regression: clamp_min(1e-8) rounds to 0 in half precision,
+    # so the old formula could produce 0/0 NaN for constant half inputs.
+    constant = _normalize_advantages(torch.full((512,), 0.1, dtype=dtype))
+    singleton = _normalize_advantages(torch.tensor([3.5], dtype=dtype))
+
+    for result in (constant, singleton):
+        assert result.dtype == dtype
+        assert torch.isfinite(result).all()
+        assert torch.equal(result, torch.zeros_like(result))
+
+
+def test_normalize_advantages_tiny_variance_epsilon_behavior():
+    # Float64 std ~7e-14 is at/below the documented 1e-12 epsilon, so a
+    # near-constant (but not exactly constant) input still zeroes out.
+    below = _normalize_advantages(
+        torch.tensor(
+            [1.0, 1.0 + 1e-13, 1.0 - 1e-13, 1.0], dtype=torch.float64
+        )
+    )
+    assert torch.isfinite(below).all()
+    assert torch.equal(below, torch.zeros(4, dtype=torch.float64))
+
+    # Above the epsilon (float64 std ~4.8e-08 for this float32 pair) the
+    # input is normalized normally: two points land at exactly +/-1,
+    # i.e. population variance 1, rather than being zeroed.
+    above = _normalize_advantages(torch.tensor([0.1, 0.1 + 1e-7]))
+    assert above.dtype == torch.float32
+    assert torch.isfinite(above).all()
+    assert torch.allclose(above, torch.tensor([-1.0, 1.0]), atol=1e-6)
+    assert float(above.double().var(correction=0)) == pytest.approx(1.0)
+
+
+def test_normalize_advantages_matches_float64_reference_and_detaches():
+    advantages = torch.tensor(
+        [-2.0, -0.5, 0.0, 0.3, 1.7, 4.0], dtype=torch.float32
+    )
+    with_grad = advantages.clone().requires_grad_(True)
+
+    result = _normalize_advantages(with_grad)
+
+    computed = advantages.to(torch.float64)
+    expected = ((computed - computed.mean()) / computed.std(correction=0)).to(
+        torch.float32
+    )
+    assert result.dtype == torch.float32
+    assert not result.requires_grad
+    assert torch.allclose(result, expected, rtol=1e-6, atol=1e-7)
+    assert float(result.double().var(correction=0)) == pytest.approx(1.0)
+
+
+def test_separate_clipping_reports_preclip_norms():
+    # clip_grad_norm_ returns the pre-clip total norm; in separate mode
+    # the reported actor/critic norms must come from those returns, so
+    # they exceed the cap while the retained (clipped) grads do not.
+    policy = make_small_policy(seed=3)
+    rollout = collect_rollout(policy, steps=2, seed=4)
+    result = ppo_update_step(
+        policy,
+        **rollout,
+        config=PPOConfig(
+            epochs=1,
+            minibatches=1,
+            learning_rate=1e-3,
+            max_grad_norm=0.01,
+            separate_grad_clipping=True,
+        ),
+        seed=12,
+    )
+
+    # Single minibatch evaluated before any step: ratios are exactly 1,
+    # so the diagnostics stay at zero regardless of clipping mode.
+    assert result.approx_kl == pytest.approx(0.0, abs=1e-6)
+    assert result.clip_fraction == pytest.approx(0.0, abs=1e-6)
+    assert result.actor_grad_norm > 0.01
+    assert result.critic_grad_norm > 0.01
+    assert result.grad_norm == pytest.approx(
+        math.sqrt(result.actor_grad_norm**2 + result.critic_grad_norm**2),
+        rel=1e-6,
+    )
+    assert (
+        _network_grad_norm(list(policy.actor.parameters())) <= 0.01 + 1e-5
+    )
+    assert (
+        _network_grad_norm(list(policy.critic.parameters())) <= 0.01 + 1e-5
+    )
+    assert result.actor_grad_norm >= _network_grad_norm(
+        list(policy.actor.parameters())
+    )

@@ -24,8 +24,9 @@ Read or write JSON for the candidate campaign (and, with
 the same layout):
 
 * per preset: mean detection / coverage / mission efficiency / collisions,
-  completion pooled equally across seeds (``1 - excluded/episodes`` over the
-  pooled 90 episodes), completed/excluded/episode counts, and per-seed values;
+  completion pooled across seeds by ``overnight._score_from_runs``
+  (``1 - total_excluded/total_episodes`` over the pooled 90 episodes),
+  completed/excluded/episode counts, and per-seed values;
 * deficit vs the BaselineExplorer validation targets (Part F weights
   0.40 detection / 0.25 coverage / 0.35 completion), worst-preset and total
   deficit, and the presets clearing the baseline on all three outcomes;
@@ -33,15 +34,20 @@ the same layout):
   deficit must improve, or a preset newly clears all three without worsening
   the worst deficit; no preset drops >0.03 detection/coverage or >0.05
   completion; >=2/3 seeds support the claimed improvement), including the
-  rank tuples for candidate and incumbent.
+  rank tuples for candidate and incumbent.  Experiment-specific minimum
+  claimed improvements (``EXPERIMENT_THRESHOLDS``) and an optional
+  tests-passed flag are passed through to ``overnight.acceptance_decision``;
+  unlisted experiments/(preset, metric) claims use no minimum
+  (``experiment_threshold``/``min_claimed_improvement`` are ``null`` and
+  ``threshold_note`` explains why).
 
-Acceptance logic is *reused* from ``scripts/overnight.py`` when that module
-imports cleanly (it has no import-time side effects beyond constants):
+Scoring and acceptance come *only* from ``scripts/overnight.py``:
 ``_score_from_runs``, ``deficit``, ``per_preset_deficits``,
-``presets_beating_baseline``, ``_acceptance_rank`` and
-``acceptance_decision``.  A faithful local reimplementation is kept as a
-fallback for the (currently hypothetical) case where ``overnight.py`` cannot
-be imported.
+``presets_beating_baseline``, ``_acceptance_rank``, ``_claimed_improvement``
+and ``acceptance_decision`` are imported from that module; there is no local
+reimplementation or fallback.  If ``overnight.py`` cannot be imported (or
+lacks a required function), this module fails immediately with a clear
+error instead of silently degrading.
 
 Incomplete evidence is rejected loudly (non-zero exit): missing/duplicated
 runs, a run directory that looks like a run but does not parse, wrong
@@ -50,6 +56,15 @@ missing/non-finite primary metrics (detection, coverage, completion derived
 from counts, collisions).  ``mission_efficiency`` is the exception: it is
 legitimately ``None`` when no mission completes, so it is averaged over the
 finite per-seed values and reported as ``null`` when none are finite.
+
+Matched-budget provenance is also verified from each candidate/incumbent
+log (``--expected-steps``, default 300000): a top-level
+completed/total ``environment_steps`` field must equal the expected budget
+(missing provenance is an error, not a silent pass) and recorded validation
+seeds must be exactly 5000..5029.  With ``--config <experiment YAML>`` the
+candidate log's resolved ``config`` subset is additionally compared to the
+YAML via ``TrainingConfig`` (``preset``/``seed`` excluded, as they vary per
+run); mismatches are rejected.
 
 stdout carries pure JSON (so it can be piped to ``jq`` / parsed directly);
 the readable table is printed to stderr and also embedded in the JSON under
@@ -61,6 +76,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import inspect
 import json
 import math
 import re
@@ -70,47 +86,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 OVERNIGHT_PATH = Path(__file__).resolve().parent / "overnight.py"
 
-PRESETS = ("default", "hard_medium", "hard_large")
-SEEDS = (0, 1, 2)
-REQUIRED_VALIDATION_SCENARIOS = 30
-
-PRIMARY_OUTCOMES = (
-    "survivor_detection_rate",
-    "exploration_coverage",
-    "mission_completion_rate",
-)
-SCORE_METRICS = (
-    "survivor_detection_rate",
-    "exploration_coverage",
-    "mission_efficiency",
-    "mission_completion_rate",
-    "collision_frequency",
-)
-# Part F acceptance safeguards vs the incumbent (mirrors overnight.py).
-MAX_DETECTION_DROP = 0.03
-MAX_COVERAGE_DROP = 0.03
-MAX_COMPLETION_DROP = 0.05
-
-# Measured BaselineExplorer validation targets (30 scenarios/preset).
-# Precise values mirror overnight.BASELINE_TARGETS when importable; the
-# collision reference values below are display-only (not part of deficit).
-_FALLBACK_BASELINE_TARGETS = {
-    "default": {
-        "survivor_detection_rate": 0.78888889,
-        "exploration_coverage": 0.80104906,
-        "mission_completion_rate": 0.70,
-    },
-    "hard_medium": {
-        "survivor_detection_rate": 0.90666667,
-        "exploration_coverage": 0.88372104,
-        "mission_completion_rate": 0.73333333,
-    },
-    "hard_large": {
-        "survivor_detection_rate": 0.78888889,
-        "exploration_coverage": 0.75925765,
-        "mission_completion_rate": 0.60,
-    },
-}
+# The collision reference values below are display-only (not part of deficit
+# and not defined by overnight.py).
 BASELINE_COLLISION_TARGETS = {
     "default": 182.93,
     "hard_medium": 169.87,
@@ -121,45 +98,91 @@ _RUN_DIR_RE = re.compile(
     r"^(?:train_)?(?P<preset>default|hard_medium|hard_large)_seed_?(?P<seed>[0-2])$"
 )
 
+# Minimum claimed improvements (absolute rate deltas) keyed by experiment
+# directory name, then (preset, metric). Applied via the
+# ``min_claimed_improvement`` argument to overnight.acceptance_decision.
+# Experiments/(preset, metric) pairs not listed here get no minimum.
+EXPERIMENT_THRESHOLDS = {
+    "p1_ego": {
+        ("hard_large", "survivor_detection_rate"): 0.06,
+        ("hard_large", "exploration_coverage"): 0.05,
+    },
+    "p2_ego_directional": {
+        ("hard_large", "survivor_detection_rate"): 0.05,
+        ("hard_large", "mission_completion_rate"): 0.06,
+    },
+    "p3_advnorm": {
+        ("hard_medium", "survivor_detection_rate"): 0.03,
+        ("hard_large", "survivor_detection_rate"): 0.03,
+        ("hard_medium", "mission_completion_rate"): 0.05,
+        ("hard_large", "mission_completion_rate"): 0.05,
+    },
+    "p4_gae": {
+        ("hard_medium", "mission_completion_rate"): 0.05,
+        ("hard_large", "mission_completion_rate"): 0.05,
+        ("hard_medium", "exploration_coverage"): 0.03,
+        ("hard_large", "exploration_coverage"): 0.03,
+    },
+    "p6_critic_summary": {
+        ("hard_medium", "survivor_detection_rate"): 0.03,
+        ("hard_large", "survivor_detection_rate"): 0.03,
+        ("hard_medium", "mission_completion_rate"): 0.05,
+        ("hard_large", "mission_completion_rate"): 0.05,
+    },
+}
+
+REQUIRED_VALIDATION_SEEDS = tuple(range(5000, 5030))
+
 
 def _load_overnight():
-    """Import scripts/overnight.py as ``_aero_overnight`` if it loads cleanly.
+    """Import scripts/overnight.py as ``_aero_overnight`` (sole scoring source).
 
     overnight.py only defines constants/functions at import time (its CLI is
     behind ``__main__``), so importing it here touches no GPU, files, or git.
-    Returns None when anything about the import fails; callers then fall back
-    to the local reimplementations below.
+    Any import failure or missing required function raises RuntimeError with
+    a clear message: there is deliberately no local fallback.
     """
     try:
         spec = importlib.util.spec_from_file_location("_aero_overnight", OVERNIGHT_PATH)
         if spec is None or spec.loader is None:
-            return None
+            raise RuntimeError(f"cannot load overnight module from {OVERNIGHT_PATH} (no import spec)")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        required = (
-            "_score_from_runs",
-            "deficit",
-            "per_preset_deficits",
-            "presets_beating_baseline",
-            "_acceptance_rank",
-            "acceptance_decision",
-            "BASELINE_TARGETS",
+    except Exception as exc:  # noqa: BLE001 - re-raised with context below
+        raise RuntimeError(
+            f"failed to import scripts/overnight.py ({OVERNIGHT_PATH}), the sole "
+            f"scoring/acceptance source for this aggregator (no local fallback): {exc}"
+        ) from exc
+    required = (
+        "_score_from_runs",
+        "deficit",
+        "per_preset_deficits",
+        "presets_beating_baseline",
+        "_acceptance_rank",
+        "_claimed_improvement",
+        "acceptance_decision",
+        "BASELINE_TARGETS",
+    )
+    missing = [name for name in required if not hasattr(module, name)]
+    if missing:
+        raise RuntimeError(
+            f"scripts/overnight.py ({OVERNIGHT_PATH}) is missing required "
+            f"function(s)/constant(s) {missing}; it is the sole scoring/acceptance "
+            "source for this aggregator (no local fallback)"
         )
-        if any(not hasattr(module, name) for name in required):
-            return None
-        return module
-    except Exception:  # noqa: BLE001 - fall back to local faithful logic
-        return None
+    return module
 
 
 OVERNIGHT = _load_overnight()
-OVERNIGHT_REUSED = OVERNIGHT is not None
 
-BASELINE_TARGETS = (
-    {p: dict(OVERNIGHT.BASELINE_TARGETS[p]) for p in PRESETS}
-    if OVERNIGHT_REUSED
-    else {p: dict(v) for p, v in _FALLBACK_BASELINE_TARGETS.items()}
-)
+# Shared constants are aliased from overnight.py (single source of truth).
+PRESETS = tuple(OVERNIGHT.PRESETS)
+SEEDS = tuple(OVERNIGHT.SEEDS)
+REQUIRED_VALIDATION_SCENARIOS = OVERNIGHT.REQUIRED_VALIDATION_SCENARIOS
+PRIMARY_OUTCOMES = tuple(OVERNIGHT.PRIMARY_OUTCOMES)
+SCORE_METRICS = tuple(OVERNIGHT.SCORE_METRICS)
+BASELINE_TARGETS = {p: dict(OVERNIGHT.BASELINE_TARGETS[p]) for p in PRESETS}
+DEFAULT_EXPECTED_STEPS = int(getattr(OVERNIGHT, "REQUIRED_FULL_STEPS", 300000))
 
 
 # --------------------------------------------------------------------- helpers
@@ -171,16 +194,6 @@ def _is_finite_number(value: object) -> bool:
 
 def _finite_or_none(value: object) -> float | None:
     return float(value) if _is_finite_number(value) else None
-
-
-def _mean_strict(values, label: str) -> float:
-    vals = list(values)
-    if not vals:
-        raise ValueError(f"{label}: cannot mean empty values (incomplete evidence)")
-    for v in vals:
-        if not _is_finite_number(v):
-            raise ValueError(f"{label}: missing/non-finite metric value {v!r}")
-    return sum(float(v) for v in vals) / len(vals)
 
 
 def _mean_finite_or_none(values) -> float | None:
@@ -196,260 +209,81 @@ def _metric_mean(raw: dict, name: str):
     return value
 
 
-# ---------------------------------------------------------------------- deficit
-
-
-def _local_deficit(metrics: dict, baseline: dict) -> float:
-    """Part F weighted shortfall: 0.40 detection / 0.25 coverage / 0.35 completion."""
-
-    def shortfall(key: str) -> float:
-        m, b = metrics.get(key), baseline.get(key)
-        if not _is_finite_number(m):
-            raise ValueError(f"deficit: missing/non-finite metric {key}={m!r}")
-        if not _is_finite_number(b):
-            raise ValueError(f"deficit: missing/non-finite baseline {key}={b!r}")
-        return max(0.0, float(b) - float(m))
-
-    return (
-        0.40 * shortfall("survivor_detection_rate")
-        + 0.25 * shortfall("exploration_coverage")
-        + 0.35 * shortfall("mission_completion_rate")
-    )
+# ------------------------------------------------- overnight delegates (only source)
 
 
 def deficit(metrics: dict, baseline: dict) -> float:
-    """Weighted shortfall vs a baseline target (delegates to overnight.py when reused)."""
-    if OVERNIGHT_REUSED:
-        return float(OVERNIGHT.deficit(metrics, baseline))
-    return _local_deficit(metrics, baseline)
-
-
-def _local_presets_beating(score: dict) -> list[str]:
-    beating = []
-    for preset in PRESETS:
-        m = ((score or {}).get("per_preset") or {}).get(preset) or {}
-        b = BASELINE_TARGETS[preset]
-        if all(m.get(k) is not None and _is_finite_number(m.get(k)) and float(m[k]) > float(b[k]) for k in PRIMARY_OUTCOMES):
-            beating.append(preset)
-    return beating
+    """Weighted shortfall vs a baseline target (overnight.deficit)."""
+    return float(OVERNIGHT.deficit(metrics, baseline))
 
 
 def presets_beating_baseline(score: dict) -> list[str]:
-    if OVERNIGHT_REUSED:
-        return list(OVERNIGHT.presets_beating_baseline(score))
-    return _local_presets_beating(score)
-
-
-def _local_per_preset_deficits(score: dict) -> dict:
-    return {
-        p: _local_deficit(((score or {}).get("per_preset") or {}).get(p) or {}, BASELINE_TARGETS[p])
-        for p in PRESETS
-    }
+    return list(OVERNIGHT.presets_beating_baseline(score))
 
 
 def per_preset_deficits(score: dict) -> dict:
-    if OVERNIGHT_REUSED:
-        return {p: float(v) for p, v in OVERNIGHT.per_preset_deficits(score).items()}
-    return _local_per_preset_deficits(score)
-
-
-def _local_acceptance_rank(score: dict) -> tuple:
-    deficits = _local_per_preset_deficits(score)
-    positive_margin = 0.0
-    for preset in PRESETS:
-        m = ((score or {}).get("per_preset") or {}).get(preset) or {}
-        b = BASELINE_TARGETS[preset]
-        for key in PRIMARY_OUTCOMES:
-            if _is_finite_number(m.get(key)):
-                positive_margin += max(0.0, float(m[key]) - float(b[key]))
-    collision = ((score or {}).get("score") or {}).get("collision_frequency")
-    return (
-        len(_local_presets_beating(score)),
-        -max(deficits.values(), default=0.0),
-        -sum(deficits.values()),
-        positive_margin,
-        -(float(collision) if _is_finite_number(collision) else 1e18),
-    )
+    return {p: float(v) for p, v in OVERNIGHT.per_preset_deficits(score).items()}
 
 
 def acceptance_rank(score: dict) -> tuple:
-    if OVERNIGHT_REUSED:
-        return tuple(OVERNIGHT._acceptance_rank(score))
-    return _local_acceptance_rank(score)
+    return tuple(OVERNIGHT._acceptance_rank(score))
 
 
-# ------------------------------------------------- local acceptance (fallback)
-# Faithful reimplementation of overnight.acceptance_decision, used only when
-# overnight.py cannot be imported. Kept in sync conceptually: rank order,
-# Part F progress rule, per-preset drop safeguards, >=2/3 seed support for the
-# claimed (preset, metric).
+def experiment_threshold_for(experiment_dir, claimed_preset, claimed_metric):
+    """Return (threshold, note) for an experiment/(preset, metric) claim.
 
-
-def _local_claimed_improvement(new_score: dict, old_score: dict) -> tuple[str, str]:
-    best_preset, best_metric, best_gain = PRESETS[0], PRIMARY_OUTCOMES[0], None
-    for preset in PRESETS:
-        new_m = ((new_score or {}).get("per_preset") or {}).get(preset) or {}
-        old_m = ((old_score or {}).get("per_preset") or {}).get(preset) or {}
-        for key in PRIMARY_OUTCOMES:
-            gain = float(new_m[key]) - float(old_m[key])
-            if best_gain is None or gain > best_gain:
-                best_preset, best_metric, best_gain = preset, key, gain
-    return best_preset, best_metric
-
-
-def _local_seed_support(new_score, old_score, claimed_preset, claimed_metric) -> dict:
-    new_seed = new_score.get("per_seed") or {}
-    old_seed = old_score.get("per_seed") or {}
-    verdicts, cells = {}, {}
-    for seed in SEEDS:
-        cand = ((new_seed.get(claimed_preset) or {}).get(str(seed)) or {}).get(claimed_metric)
-        ref_cell = (old_seed.get(claimed_preset) or {}).get(str(seed))
-        if ref_cell is None:
-            ref = BASELINE_TARGETS[claimed_preset][claimed_metric]
-            ref_source = "baseline_target"
-        else:
-            ref = ref_cell.get(claimed_metric)
-            ref_source = "incumbent_per_seed"
-        supports = _is_finite_number(cand) and _is_finite_number(ref) and float(cand) > float(ref)
-        verdicts[str(seed)] = bool(supports)
-        cells[str(seed)] = {
-            "candidate": _finite_or_none(cand),
-            "reference": _finite_or_none(ref),
-            "reference_source": ref_source,
-            "supports": bool(supports),
-        }
-    return {
-        "per_seed": verdicts,
-        "supporting_seeds": [int(s) for s, ok in verdicts.items() if ok],
-        "claimed_preset": claimed_preset,
-        "claimed_metric": claimed_metric,
-        "cells": cells,
-    }
-
-
-def _local_evidence_problems(score: dict, label: str) -> list[str]:
-    problems = []
-    if not isinstance(score, dict):
-        return [f"{label} score must be a dict"]
-    if score.get("run_count") is not None and score.get("run_count") != 9:
-        problems.append(f"{label} run_count must be 9 (got {score.get('run_count')!r})")
-    required = PRIMARY_OUTCOMES + ("collision_frequency",)
-    for preset in PRESETS:
-        m = ((score or {}).get("per_preset") or {}).get(preset) or {}
-        for name in required:
-            if not _is_finite_number(m.get(name)):
-                problems.append(f"{label} {preset} missing/non-finite {name}={m.get(name)!r}")
-        for seed in SEEDS:
-            cell = (((score.get("per_seed") or {}).get(preset) or {}).get(str(seed)))
-            if not isinstance(cell, dict):
-                problems.append(f"{label} {preset} seed {seed}: missing per-seed cell")
-                continue
-            for name in required:
-                if not _is_finite_number(cell.get(name)):
-                    problems.append(f"{label} {preset} seed {seed} missing/non-finite {name}={cell.get(name)!r}")
-    return problems
-
-
-def _local_acceptance_decision(new_score, old_score, claimed_preset=None, claimed_metric=None):
-    evidence = _local_evidence_problems(new_score, "candidate") + _local_evidence_problems(old_score, "incumbent")
-    beating = [] if evidence else _local_presets_beating(new_score)
-    incumbent_beating = [] if evidence else _local_presets_beating(old_score)
-    deficits = {p: None for p in PRESETS}
-    incumbent_deficits = {p: None for p in PRESETS}
-    if not evidence:
-        deficits = _local_per_preset_deficits(new_score)
-        incumbent_deficits = _local_per_preset_deficits(old_score)
-    violations = []
-    claimed_p = claimed_m = None
-    support = None
-    if not evidence:
-        for preset in PRESETS:
-            new_m = ((new_score.get("per_preset") or {}).get(preset) or {})
-            old_m = ((old_score.get("per_preset") or {}).get(preset) or {})
-            for key, limit in (
-                ("survivor_detection_rate", MAX_DETECTION_DROP),
-                ("exploration_coverage", MAX_COVERAGE_DROP),
-                ("mission_completion_rate", MAX_COMPLETION_DROP),
-            ):
-                drop = float(old_m[key]) - float(new_m[key])
-                if drop > limit:
-                    violations.append(f"{preset} {key} dropped {drop:.4f} vs incumbent (limit {limit})")
-        if claimed_preset is None and claimed_metric is None:
-            claimed_p, claimed_m = _local_claimed_improvement(new_score, old_score)
-        elif claimed_preset is None or claimed_metric is None:
-            raise ValueError("claimed_preset and claimed_metric must be given together")
-        else:
-            claimed_p, claimed_m = claimed_preset, claimed_metric
-        support = _local_seed_support(new_score, old_score, claimed_p, claimed_m)
-    newly_cleared = sorted(set(beating) - set(incumbent_beating))
-    worst_new = max(deficits.values()) if deficits and all(v is not None for v in deficits.values()) else None
-    worst_old = (
-        max(incumbent_deficits.values())
-        if incumbent_deficits and all(v is not None for v in incumbent_deficits.values())
-        else None
+    ``threshold`` is None (with an explanatory note) for unknown experiments
+    or unlisted (preset, metric) pairs.
+    """
+    name = Path(experiment_dir).name
+    table = EXPERIMENT_THRESHOLDS.get(name)
+    if table is None:
+        return None, (
+            f"no experiment threshold table for experiment {name!r}; "
+            "min_claimed_improvement=None (legacy acceptance)"
+        )
+    threshold = table.get((claimed_preset, claimed_metric))
+    if threshold is None:
+        return None, (
+            f"no threshold for experiment {name!r} claimed "
+            f"{claimed_preset}/{claimed_metric}; "
+            "min_claimed_improvement=None (legacy acceptance)"
+        )
+    return float(threshold), (
+        f"experiment {name!r} requires claimed {claimed_preset}/{claimed_metric} "
+        f"improvement >= {float(threshold)}"
     )
-    info = {
-        "per_preset_completion": {
-            p: (((new_score or {}).get("per_preset") or {}).get(p) or {}).get("mission_completion_rate")
-            for p in PRESETS
-        },
-        "deficits": deficits,
-        "incumbent_deficits": incumbent_deficits,
-        "worst_preset_deficit": worst_new,
-        "incumbent_worst_preset_deficit": worst_old,
-        "presets_beating_baseline": beating,
-        "incumbent_presets_beating_baseline": incumbent_beating,
-        "newly_cleared_presets": newly_cleared,
-        "presets_beating_baseline_count": len(beating),
-        "per_seed": (new_score or {}).get("per_seed"),
-        "seed_support": support,
-        "claimed_preset": claimed_p,
-        "claimed_metric": claimed_m,
-        "evidence_problems": evidence,
-        "safeguard_violations": violations,
-        "rank_new": list(_local_acceptance_rank(new_score)) if not evidence else None,
-        "rank_incumbent": list(_local_acceptance_rank(old_score)) if not evidence else None,
-    }
-    if evidence:
-        return False, "rejected: incomplete evidence: " + "; ".join(evidence), info
-    if violations:
-        return False, "rejected: safeguard(s): " + "; ".join(violations), info
-    if not _local_acceptance_rank(new_score) > _local_acceptance_rank(old_score):
-        return False, (
-            f"rejected: rank not better than incumbent (presets beating baseline "
-            f"{len(beating)}/3, worst-preset deficit {worst_new:.4f} vs "
-            f"incumbent {worst_old:.4f}, total deficit "
-            f"{sum(deficits.values()):.4f} vs {sum(incumbent_deficits.values()):.4f})"
-        ), info
-    if not (worst_new < worst_old or (newly_cleared and not worst_new > worst_old)):
-        return False, (
-            f"rejected: worst-preset deficit {worst_new:.4f} vs incumbent {worst_old:.4f} "
-            f"(newly cleared presets: {newly_cleared or 'none'}); Part F requires worst-deficit "
-            "improvement, or a newly cleared preset without worsening the worst deficit"
-        ), info
-    if len(support["supporting_seeds"]) < 2:
-        return False, (
-            f"rejected: seed support {support['supporting_seeds']} (<2 of 3 seeds support "
-            f"claimed improvement {claimed_p}/{claimed_m}; rule in _seed_support)"
-        ), info
-    return True, (
-        f"accepted: rank beats incumbent (presets beating baseline {len(beating)}/3: "
-        f"{', '.join(beating) or 'none'}, worst-preset deficit {worst_new:.4f}, "
-        f"total deficit {sum(deficits.values()):.4f}); seed support "
-        f"{support['supporting_seeds']} (>=2 of 3 for claimed {claimed_p}/{claimed_m})"
-    ), info
 
 
-def acceptance_decision(new_score, old_score, claimed_preset=None, claimed_metric=None):
-    """Part F acceptance decision (reused from overnight.py when available)."""
+def acceptance_decision(
+    new_score,
+    old_score,
+    claimed_preset=None,
+    claimed_metric=None,
+    *,
+    min_claimed_improvement: float | None = None,
+    tests_passed: bool | None = None,
+):
+    """Part F acceptance decision, delegated to overnight.acceptance_decision."""
     if claimed_preset is not None and claimed_metric is not None:
         if claimed_preset not in PRESETS:
             raise ValueError(f"unknown claimed preset: {claimed_preset!r}")
         if claimed_metric not in PRIMARY_OUTCOMES:
             raise ValueError(f"claimed metric must be a primary outcome, got {claimed_metric!r}")
-    if OVERNIGHT_REUSED:
-        return OVERNIGHT.acceptance_decision(new_score, old_score, claimed_preset, claimed_metric)
-    return _local_acceptance_decision(new_score, old_score, claimed_preset, claimed_metric)
+    # Pass the keyword-only threshold/tests arguments through when the
+    # overnight callable exposes them (its current interface); this keeps
+    # older checkouts/mocks with the legacy signature callable.
+    try:
+        params = inspect.signature(OVERNIGHT.acceptance_decision).parameters
+    except (TypeError, ValueError):
+        params = {}
+    accepts_kwargs = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+    extra = {}
+    if accepts_kwargs or "min_claimed_improvement" in params:
+        extra["min_claimed_improvement"] = min_claimed_improvement
+    if accepts_kwargs or "tests_passed" in params:
+        extra["tests_passed"] = tests_passed
+    return OVERNIGHT.acceptance_decision(new_score, old_score, claimed_preset, claimed_metric, **extra)
 
 
 # ------------------------------------------------------------------ extraction
@@ -539,6 +373,107 @@ def _best_record(log: dict, label: str):
     )
 
 
+def _log_completed_steps(log: dict):
+    """(value, source) of top-level completed/total steps, else (None, None).
+
+    Real logs record the matched budget as top-level ``environment_steps``
+    (and ``total_environment_steps``); ``best_validation.environment_steps``
+    is only the best checkpoint's step and is *not* completed-steps proof.
+    """
+    for key in ("environment_steps", "total_environment_steps", "completed_environment_steps"):
+        if key in log:
+            return log.get(key), key
+    return None, None
+
+
+def _log_validation_seeds(log: dict):
+    """(value, source) of recorded validation seeds, else (None, None)."""
+    if "validation_seeds" in log:
+        return log.get("validation_seeds"), "validation_seeds"
+    best = log.get("best_validation")
+    if isinstance(best, dict) and "seeds" in best:
+        return best.get("seeds"), "best_validation.seeds"
+    return None, None
+
+
+def _verify_log_provenance(log, label, *, expected_steps, expected_config=None, config_label=None):
+    """Reject logs without matched-budget provenance (never silently accept).
+
+    Raises ValueError naming the missing provenance when the completed-steps
+    or validation-seeds fields are absent, when completed steps differ from
+    ``expected_steps``, when recorded validation seeds are not 5000..5029,
+    or (when ``expected_config`` is given) when the log's resolved config
+    subset disagrees with the expected TrainingConfig dict.
+    """
+    completed, steps_source = _log_completed_steps(log)
+    if steps_source is None:
+        raise ValueError(
+            f"{label}: missing completed-steps provenance: no top-level "
+            "environment_steps/total_environment_steps field in training_log.json; "
+            f"cannot verify matched budget of {expected_steps} environment steps"
+        )
+    if isinstance(completed, bool) or not _is_finite_number(completed) or int(completed) != completed or int(completed) != int(expected_steps):
+        raise ValueError(
+            f"{label}: completed environment_steps must equal {expected_steps} "
+            f"(got {completed!r} from {steps_source})"
+        )
+    seeds, seeds_source = _log_validation_seeds(log)
+    if seeds_source is None:
+        raise ValueError(
+            f"{label}: missing validation-seeds provenance: no validation_seeds "
+            "(or best_validation.seeds) field in training_log.json; "
+            f"cannot verify validation seeds are {list(REQUIRED_VALIDATION_SEEDS)}"
+        )
+    if not isinstance(seeds, list) or [int(s) if _is_finite_number(s) else s for s in seeds] != list(REQUIRED_VALIDATION_SEEDS):
+        raise ValueError(
+            f"{label}: validation seeds must be {list(REQUIRED_VALIDATION_SEEDS)} "
+            f"(got {seeds!r} from {seeds_source})"
+        )
+    if expected_config is not None:
+        resolved = None
+        for key in ("training_config", "config"):
+            candidate = log.get(key)
+            if isinstance(candidate, dict):
+                resolved = candidate
+                break
+        if resolved is None:
+            raise ValueError(
+                f"{label}: missing resolved training-config provenance: no "
+                "training_config/config object in training_log.json to compare "
+                f"against {config_label or 'expected config'}"
+            )
+        mismatches = []
+        for key in sorted(set(resolved) & set(expected_config)):
+            if key in ("preset", "seed"):
+                continue  # vary per run; the experiment YAML carries seed 0/default
+            log_value, exp_value = resolved[key], expected_config[key]
+            if isinstance(log_value, (int, float)) and isinstance(exp_value, (int, float)) and not isinstance(log_value, bool) and not isinstance(exp_value, bool):
+                if not math.isclose(float(log_value), float(exp_value), rel_tol=0.0, abs_tol=0.0):
+                    mismatches.append(f"{key}: log {log_value!r} != config {exp_value!r}")
+            elif log_value != exp_value:
+                mismatches.append(f"{key}: log {log_value!r} != config {exp_value!r}")
+        if mismatches:
+            raise ValueError(
+                f"{label}: training config mismatch vs {config_label or 'expected config'}: "
+                + "; ".join(mismatches)
+            )
+    return {"completed_environment_steps": int(completed), "validation_seeds": list(REQUIRED_VALIDATION_SEEDS)}
+
+
+def _load_expected_config(config_path):
+    """Load an experiment YAML via TrainingConfig and return its dict form."""
+    config_path = Path(config_path)
+    src = REPO / "src"
+    if str(src) not in sys.path:
+        sys.path.insert(0, str(src))
+    try:
+        from aeromarl.training_config import load_training_config
+    except Exception as exc:  # noqa: BLE001 - re-raised with context
+        raise RuntimeError(f"cannot import TrainingConfig loader to read --config {config_path}: {exc}") from exc
+    loaded = load_training_config(config_path)  # ValueError/OSError propagate loudly
+    return loaded.to_dict()
+
+
 def extract_best_validation(log: dict, *, preset: str, seed: int, run_dir: str = "") -> dict:
     """Extract the best-checkpoint validation metrics from one training log.
 
@@ -599,6 +534,8 @@ def extract_best_validation(log: dict, *, preset: str, seed: int, run_dir: str =
     efficiency = _finite_or_none(efficiency)
 
     completed = episode_count - excluded
+    completed_steps, completed_steps_source = _log_completed_steps(log)
+    recorded_seeds, recorded_seeds_source = _log_validation_seeds(log)
     return {
         "preset": preset,
         "seed": seed,
@@ -606,6 +543,10 @@ def extract_best_validation(log: dict, *, preset: str, seed: int, run_dir: str =
         "metrics_source": source,
         "best_validation_id": validation_id,
         "best_validation_environment_steps": env_steps,
+        "completed_environment_steps": completed_steps,
+        "completed_environment_steps_source": completed_steps_source,
+        "validation_seeds": recorded_seeds,
+        "validation_seeds_source": recorded_seeds_source,
         "survivor_detection_rate": float(detection),
         "exploration_coverage": float(coverage),
         "mission_efficiency": efficiency,
@@ -617,7 +558,15 @@ def extract_best_validation(log: dict, *, preset: str, seed: int, run_dir: str =
     }
 
 
-def load_run(run_dir: Path, preset: str, seed: int) -> dict:
+def load_run(
+    run_dir: Path,
+    preset: str,
+    seed: int,
+    *,
+    expected_steps: int = DEFAULT_EXPECTED_STEPS,
+    expected_config: dict | None = None,
+    config_label: str | None = None,
+) -> dict:
     run_dir = Path(run_dir)
     log_path = run_dir / "training_log.json"
     if not log_path.exists():
@@ -626,7 +575,19 @@ def load_run(run_dir: Path, preset: str, seed: int) -> dict:
         log = json.loads(log_path.read_text())
     except json.JSONDecodeError as exc:
         raise ValueError(f"invalid JSON in {log_path}: {exc}") from exc
+    label = f"{preset} seed {seed} ({run_dir.name})"
+    if isinstance(log, dict):
+        provenance = _verify_log_provenance(
+            log,
+            label,
+            expected_steps=expected_steps,
+            expected_config=expected_config,
+            config_label=config_label,
+        )
+    else:
+        provenance = {"completed_environment_steps": None, "validation_seeds": None}
     run = extract_best_validation(log, preset=preset, seed=seed, run_dir=run_dir.name)
+    run.update(provenance)
     run["run_dir"] = str(run_dir)
     run["checkpoint_present"] = (run_dir / "checkpoint.pt").exists()
     run["log_path"] = str(log_path)
@@ -677,77 +638,50 @@ def _overnight_runs(runs: list[dict]) -> list[dict]:
     ]
 
 
-def _score_from_runs_local(runs: list[dict]) -> dict:
-    per_preset, per_seed = {}, {}
-    for preset in PRESETS:
-        preset_runs = sorted([r for r in runs if r["preset"] == preset], key=lambda r: r["seed"])
-        pooled_completion = 1.0 - sum(r["excluded_episode_count"] for r in preset_runs) / sum(r["episode_count"] for r in preset_runs)
-        per_preset[preset] = {
-            "survivor_detection_rate": _mean_strict([r["survivor_detection_rate"] for r in preset_runs], f"{preset} detection"),
-            "exploration_coverage": _mean_strict([r["exploration_coverage"] for r in preset_runs], f"{preset} coverage"),
-            "mission_efficiency": _mean_finite_or_none([r["mission_efficiency"] for r in preset_runs]),
-            "mission_completion_rate": pooled_completion,
-            "collision_frequency": _mean_strict([r["collision_frequency"] for r in preset_runs], f"{preset} collisions"),
-        }
-        per_seed[preset] = {
-            str(r["seed"]): {
-                "survivor_detection_rate": r["survivor_detection_rate"],
-                "exploration_coverage": r["exploration_coverage"],
-                "mission_efficiency": r["mission_efficiency"],
-                "mission_completion_rate": r["mission_completion_rate"],
-                "collision_frequency": r["collision_frequency"],
-            }
-            for r in preset_runs
-        }
-    overall = {
-        "survivor_detection_rate": _mean_strict([per_preset[p]["survivor_detection_rate"] for p in PRESETS], "overall detection"),
-        "exploration_coverage": _mean_strict([per_preset[p]["exploration_coverage"] for p in PRESETS], "overall coverage"),
-        "mission_efficiency": _mean_finite_or_none([per_preset[p]["mission_efficiency"] for p in PRESETS]),
-        "mission_completion_rate": _mean_strict([per_preset[p]["mission_completion_rate"] for p in PRESETS], "overall completion"),
-        "collision_frequency": _mean_strict([per_preset[p]["collision_frequency"] for p in PRESETS], "overall collisions"),
-    }
-    return {"score": overall, "per_preset": per_preset, "per_seed": per_seed, "run_count": len(runs)}
-
-
 def build_score(runs: list[dict]) -> dict:
-    """Overnight-shaped score dict; completion pooled equally across seeds.
+    """Overnight-shaped score dict via overnight._score_from_runs (sole source).
 
-    Delegates validation/averaging to overnight._score_from_runs when reused
-    (its per-seed completion mean equals the pooled value because every run
-    has exactly 30 episodes), then pins per-preset completion to the explicit
-    pooled ``1 - excluded/episodes`` over all 90 episodes.
+    Per-preset mission completion in the returned dict is overnight's pooled
+    ``1 - total_excluded/total_episodes``; this module does not recompute it.
     """
     _validate_complete(runs)
-    if OVERNIGHT_REUSED:
-        score = OVERNIGHT._score_from_runs(_overnight_runs(runs))
-        # Normalise to plain floats/None (overnight may retain raw scalars).
-        score = {
-            "score": {k: _finite_or_none(v) for k, v in score["score"].items()},
-            "per_preset": {p: {k: _finite_or_none(v) for k, v in cells.items()} for p, cells in score["per_preset"].items()},
-            "per_seed": {
-                p: {s: {k: _finite_or_none(v) for k, v in cell.items()} for s, cell in seeds.items()}
-                for p, seeds in score["per_seed"].items()
-            },
-            "run_count": score["run_count"],
-        }
-    else:
-        score = _score_from_runs_local(runs)
-    for preset in PRESETS:
-        preset_runs = [r for r in runs if r["preset"] == preset]
-        total_episodes = sum(r["episode_count"] for r in preset_runs)
-        total_excluded = sum(r["excluded_episode_count"] for r in preset_runs)
-        score["per_preset"][preset]["mission_completion_rate"] = 1.0 - total_excluded / total_episodes
-    score["score"]["mission_completion_rate"] = _mean_strict(
-        [score["per_preset"][p]["mission_completion_rate"] for p in PRESETS], "overall completion"
-    )
-    return score
+    raw = OVERNIGHT._score_from_runs(_overnight_runs(runs))
+    # Normalise to plain floats/None (overnight may retain raw scalars).
+    return {
+        "score": {k: _finite_or_none(v) for k, v in raw["score"].items()},
+        "per_preset": {p_: {k: _finite_or_none(v) for k, v in cells.items()} for p_, cells in raw["per_preset"].items()},
+        "per_seed": {
+            p_: {s: {k: _finite_or_none(v) for k, v in cell.items()} for s, cell in seeds.items()}
+            for p_, seeds in raw["per_seed"].items()
+        },
+        "run_count": raw["run_count"],
+    }
 
 
-def load_campaign(experiment_dir) -> dict:
+def load_campaign(
+    experiment_dir,
+    *,
+    expected_steps: int = DEFAULT_EXPECTED_STEPS,
+    config_path=None,
+    expected_config: dict | None = None,
+) -> dict:
     """Load and score one complete campaign directory (raises on incomplete evidence)."""
     root = Path(experiment_dir)
+    if expected_config is None and config_path is not None:
+        expected_config = _load_expected_config(config_path)
+    config_label = str(Path(config_path)) if config_path is not None else None
     discovered = discover_runs(root)
-    runs = [load_run(d["run_dir"], d["preset"], d["seed"]) for d in discovered]
+    runs = [
+        load_run(
+            d["run_dir"],
+            d["preset"],
+            d["seed"],
+            expected_steps=expected_steps,
+            expected_config=expected_config,
+            config_label=config_label,
+        )
+        for d in discovered
+    ]
     # discover_runs reports duplicates; _validate_complete reports missing runs.
     score = build_score(runs)
     runs_sorted = sorted(runs, key=lambda r: (PRESETS.index(r["preset"]), r["seed"]))
@@ -785,6 +719,8 @@ def _per_preset_payload(runs: list[dict], score: dict, deficits: dict, beating: 
                 "completed_episode_count": r["completed_episode_count"],
                 "best_validation_id": r["best_validation_id"],
                 "best_validation_environment_steps": r["best_validation_environment_steps"],
+                "completed_environment_steps": r.get("completed_environment_steps"),
+                "validation_seeds": r.get("validation_seeds"),
                 "run_dir": r["run_dir"],
                 "checkpoint_present": r["checkpoint_present"],
             }
@@ -879,6 +815,11 @@ def format_table(payload: dict) -> str:
             )
         if acc.get("safeguard_violations"):
             lines.append(f"  safeguard violations: {'; '.join(acc['safeguard_violations'])}")
+        lines.append(
+            f"  experiment threshold: {acc.get('experiment_threshold')} "
+            f"(min_claimed_improvement={acc.get('min_claimed_improvement')}); "
+            f"{acc.get('threshold_note') or ''} tests_passed={acc.get('tests_passed')}"
+        )
     return "\n".join(lines)
 
 
@@ -891,6 +832,9 @@ def aggregate_campaign(
     *,
     claimed_preset: str | None = None,
     claimed_metric: str | None = None,
+    tests_passed: bool | None = None,
+    expected_steps: int = DEFAULT_EXPECTED_STEPS,
+    config_path=None,
 ) -> dict:
     """Aggregate ``experiment_dir`` (and optionally decide vs ``incumbent_dir``).
 
@@ -905,7 +849,7 @@ def aggregate_campaign(
     if claimed_metric is not None and claimed_metric not in PRIMARY_OUTCOMES:
         raise ValueError(f"claimed metric must be a primary outcome, got {claimed_metric!r}")
 
-    campaign = load_campaign(experiment_dir)
+    campaign = load_campaign(experiment_dir, expected_steps=expected_steps, config_path=config_path)
     score = campaign["score_dict"]
     runs = campaign["runs"]
     deficits = per_preset_deficits(score)
@@ -915,10 +859,29 @@ def aggregate_campaign(
 
     acceptance_payload = None
     incumbent_score = None
+    experiment_threshold = None
+    threshold_note = "no incumbent campaign; experiment threshold not applied"
     if incumbent_dir is not None:
-        incumbent = load_campaign(incumbent_dir)
+        incumbent = load_campaign(incumbent_dir, expected_steps=expected_steps)
         incumbent_score = incumbent["score_dict"]
-        accepted, reason, info = acceptance_decision(score, incumbent_score, claimed_preset, claimed_metric)
+        # Claimed (preset, metric) for the threshold lookup: the caller's
+        # override when given, else overnight's own derivation (largest
+        # primary gain vs incumbent) -- the same claim acceptance will use.
+        if claimed_preset is not None and claimed_metric is not None:
+            lookup_preset, lookup_metric = claimed_preset, claimed_metric
+        else:
+            lookup_preset, lookup_metric = OVERNIGHT._claimed_improvement(score, incumbent_score)
+        experiment_threshold, threshold_note = experiment_threshold_for(
+            experiment_dir, lookup_preset, lookup_metric
+        )
+        accepted, reason, info = acceptance_decision(
+            score,
+            incumbent_score,
+            claimed_preset,
+            claimed_metric,
+            min_claimed_improvement=experiment_threshold,
+            tests_passed=tests_passed,
+        )
         acceptance_payload = {
             "accepted": bool(accepted),
             "reason": reason,
@@ -941,6 +904,11 @@ def aggregate_campaign(
             "incumbent_worst_preset": max(PRESETS, key=lambda p: per_preset_deficits(incumbent_score)[p]),
             "incumbent_total_deficit": sum(per_preset_deficits(incumbent_score).values()),
             "incumbent_presets_beating_baseline": presets_beating_baseline(incumbent_score),
+            "experiment_threshold": info.get("experiment_threshold", experiment_threshold),
+            "min_claimed_improvement": info.get("min_claimed_improvement", experiment_threshold),
+            "threshold_note": info.get("threshold_note", threshold_note),
+            "tests_passed": info.get("tests_passed", tests_passed),
+            "claimed_gain": info.get("claimed_gain"),
         }
 
     payload = {
@@ -949,12 +917,16 @@ def aggregate_campaign(
         "baseline_targets": {p: dict(BASELINE_TARGETS[p]) for p in PRESETS},
         "baseline_collision_targets": dict(BASELINE_COLLISION_TARGETS),
         "acceptance_logic_source": (
-            "scripts/overnight.py (reused via import: _score_from_runs, deficit, "
+            "scripts/overnight.py (sole source, imported: _score_from_runs, deficit, "
             "per_preset_deficits, presets_beating_baseline, _acceptance_rank, "
-            "acceptance_decision)"
-            if OVERNIGHT_REUSED
-            else "local faithful reimplementation (scripts/overnight.py not importable)"
+            "_claimed_improvement, acceptance_decision)"
         ),
+        "experiment_threshold": experiment_threshold,
+        "min_claimed_improvement": experiment_threshold,
+        "threshold_note": threshold_note,
+        "tests_passed": tests_passed,
+        "expected_steps": expected_steps,
+        "config_path": str(Path(config_path)) if config_path is not None else None,
         "score": score["score"],
         "per_preset": _per_preset_payload(runs, score, deficits, beating),
         "per_seed": score["per_seed"],
@@ -1028,6 +1000,28 @@ def build_parser() -> argparse.ArgumentParser:
         help="claimed-improvement metric for seed support (with --claimed-preset)",
     )
     parser.add_argument(
+        "--tests-passed",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=(
+            "whether the test suite passed for the candidate (passed to the "
+            "overnight acceptance decision); omit for legacy behaviour, "
+            "--no-tests-passed records a failing suite"
+        ),
+    )
+    parser.add_argument(
+        "--expected-steps",
+        type=int,
+        default=DEFAULT_EXPECTED_STEPS,
+        help=f"completed environment steps required in every log (default {DEFAULT_EXPECTED_STEPS})",
+    )
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        help="experiment YAML; candidate logs' resolved config must match it (via TrainingConfig)",
+    )
+    parser.add_argument(
         "--no-table",
         action="store_true",
         help="suppress the readable table on stderr",
@@ -1051,8 +1045,11 @@ def main(argv: list[str] | None = None) -> int:
             incumbent_dir=args.incumbent_dir,
             claimed_preset=args.claimed_preset,
             claimed_metric=args.claimed_metric,
+            tests_passed=args.tests_passed,
+            expected_steps=args.expected_steps,
+            config_path=args.config,
         )
-    except (ValueError, FileNotFoundError, OSError) as exc:
+    except (ValueError, FileNotFoundError, OSError, RuntimeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
     if not args.no_table:

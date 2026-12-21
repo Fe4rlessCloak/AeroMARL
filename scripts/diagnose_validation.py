@@ -14,21 +14,32 @@ Diagnostic definitions (all per episode unless stated):
 - ``blocked_move_attempt_*``: drone-steps with a non-``"stay"`` action whose
   realized position did not change. Under :class:`AeroMARLEnv` simultaneous
   movement semantics such a step was blocked by a wall, the map border, a
-  drone occupying the target at the start of the step, or a same-target
-  conflict; intentional ``"stay"`` steps are excluded.
-- same-target conflicts: steps where two or more drones issued non-``"stay"``
-  actions intending the same destination cell (start position +
-  ``ACTION_DELTAS[action]``), regardless of why they were blocked. A mover
-  aiming at a staying/already-occupied cell is an occupancy block, not a
-  same-target conflict. Sub-counts split conflicting drone-steps by realized
-  outcome (blocked vs. reached the intended cell; the latter is 0 for genuine
-  ``AeroMARLEnv`` episodes, where every conflicting mover is blocked).
-- ``stationary_drone_steps``: drone-steps with a non-``"stay"`` action and no
-  position change (equal to the blocked-move count by construction);
-  ``stationary_steps_any_drone`` counts timesteps with at least one such
-  drone-step; ``two_consecutive_stationary_drone_steps`` counts drone-steps
-  (after the first) that were stationary while acting non-``"stay"`` and whose
-  immediately preceding transition was also stationary (any action).
+  drone occupying the target at the start of the step, or a shared
+  intended destination; intentional ``"stay"`` steps are excluded.
+- shared intended destinations (reported under the legacy field names
+  ``same_target_conflict_*`` for compatibility): destinations intended by
+  two or more drones issuing non-``"stay"`` actions in one step (start
+  position + ``ACTION_DELTAS[action]``). Every shared intended destination
+  is counted, regardless of whether the destination cell was occupied at
+  the start of the step and regardless of why the movers were blocked or
+  whether one reached it — including a cell occupied at step start that is
+  targeted by two or more movers. A single mover aiming at a
+  staying/already-occupied cell is an occupancy block, not a shared
+  intended destination. Sub-counts split the drone-steps involved in a
+  shared intended destination by realized outcome (blocked, i.e. remained
+  at the start cell, vs. reached the intended cell; the latter is 0 for
+  genuine ``AeroMARLEnv`` episodes, where every mover sharing a destination
+  is blocked).
+- ``stationary_drone_steps``: drone-steps whose realized position did not
+  change, regardless of action — intentional ``"stay"`` steps count as
+  stationary, as do blocked non-``"stay"`` attempts (the blocked-move count
+  remains its own separate measure);
+  ``stationary_fraction`` is ``stationary_drone_steps / drone_steps`` and
+  therefore includes stays; ``stationary_steps_any_drone`` counts timesteps
+  with at least one stationary drone-step (any action);
+  ``two_consecutive_stationary_drone_steps`` counts drone-steps (after the
+  first) that were stationary (any action) and whose immediately preceding
+  transition for the same drone was also stationary (any action).
 - two-step reversals: consecutive realized positions ``A -> B -> A`` with
   ``A != B`` (overlapping windows, realized movement only).
 - coverage at 25/50/75/100% of the step budget: coverage after
@@ -37,14 +48,28 @@ Diagnostic definitions (all per episode unless stated):
 - final-20 no-growth fraction: share of the last ``min(20, steps)`` transitions
   whose post-step coverage did not exceed the pre-step coverage (the first
   transition compares against the initial/reset coverage).
-- completion/exclusion follows ``aeromarl.metrics``: an episode is complete
-  when all survivors were found (vacuously true with zero survivors);
-  otherwise it is excluded and its remaining survivors are reported.
+- completion/exclusion, final coverage, and collisions follow the canonical
+  ``aeromarl.metrics.compute_episode_metrics`` for real
+  :class:`~aeromarl.runner.EpisodeResult` objects: an episode is complete
+  when its mission efficiency is not ``None`` (all survivors found,
+  vacuously true with an explicit zero survivor total); otherwise it is
+  excluded and its remaining survivors are reported. Found/total survivor
+  counts are read from the same ``summary`` fields the canonical metrics
+  require. If that survivor data (or any other field the canonical metrics
+  require) is absent on a canonical result, that is an error and raises —
+  missing data is never treated as a completed zero-survivor episode. For
+  non-``EpisodeResult``-like inputs, explicit ``total_survivors`` /
+  ``found_count`` in ``final_info``/``summary`` are likewise required and
+  absence raises. Coverage at budget fractions and the final-window
+  no-growth diagnostic remain transition-specific and are derived from the
+  per-step ``info`` series as described below.
 
-Coverage/step-limit/survivor values are read from the per-step ``info`` dicts
-recorded by the environment (``coverage`` or ``covered_open_cells`` /
+Coverage-at-fractions/step-limit values are read from the per-step ``info``
+dicts recorded by the environment (``coverage`` or ``covered_open_cells`` /
 ``total_open_cells``), falling back to the union of drones' open-memory cells
-when a recorded info dict omits coverage fields.
+when a recorded info dict omits coverage fields. (Final coverage, completion,
+and collisions for a real ``EpisodeResult`` instead come from its ``summary``
+via the canonical metrics, as described above.)
 """
 
 from __future__ import annotations
@@ -71,6 +96,8 @@ from aeromarl import (  # noqa: E402
 )
 from aeromarl.checkpoint import resolve_checkpoint  # noqa: E402
 from aeromarl.env import ACTION_DELTAS, CELL_OPEN  # noqa: E402
+from aeromarl.metrics import compute_episode_metrics  # noqa: E402
+from aeromarl.runner import EpisodeResult  # noqa: E402
 import numpy as np  # noqa: E402
 
 #: Budget fractions reported by :func:`coverage_at_budget_fractions`.
@@ -171,19 +198,27 @@ def _step_budget(episode: Any, explicit: int | None) -> int:
 
 
 def _survivor_counts(episode: Any) -> tuple[int, int, int]:
-    """Return ``(found, total, remaining)`` survivors at episode end."""
+    """Return ``(found, total, remaining)`` survivors at episode end.
+
+    Only used for non-canonical (non-:class:`EpisodeResult`) inputs, which
+    must carry explicit ``total_survivors`` and ``found_count`` in
+    ``final_info`` or ``summary``. Absent survivor data is an error rather
+    than a vacuous zero-survivor episode.
+    """
     for source in (getattr(episode, "final_info", None), getattr(episode, "summary", None)):
         if isinstance(source, Mapping) and "total_survivors" in source:
+            if "found_count" not in source:
+                raise ValueError(
+                    "episode survivor data is incomplete: 'total_survivors' is "
+                    "present but 'found_count' is missing"
+                )
             total = int(source["total_survivors"])
-            found = int(source.get("found_count", 0))
+            found = int(source["found_count"])
             return found, total, max(0, total - found)
-        if isinstance(source, Mapping) and "survivors" in source:
-            total = len(source["survivors"])
-            found = len(source.get("found_survivors", ()))
-            return found, total, max(0, total - found)
-    initial_info = getattr(episode, "initial_info", None) or {}
-    total = int(initial_info.get("total_survivors", 0)) if isinstance(initial_info, Mapping) else 0
-    return 0, total, total
+    raise ValueError(
+        "episode survivor data is missing: explicit 'total_survivors' and "
+        "'found_count' in final_info/summary are required"
+    )
 
 
 def budget_checkpoint_steps(
@@ -249,7 +284,14 @@ def diagnose_episode(episode: Any, *, step_budget: int | None = None) -> dict[st
 
     Pure function of the recorded data: only ``seed``, ``initial_observations``,
     ``initial_info``, ``transitions`` (observations/actions/next_observations/
-    info), ``final_info``, and ``summary`` attributes are read.
+    info), ``final_info``, and ``summary`` attributes are read. For a real
+    :class:`~aeromarl.runner.EpisodeResult`, completion/exclusion, final
+    coverage, and collisions are derived via
+    :func:`aeromarl.metrics.compute_episode_metrics`; missing required
+    ``summary`` fields (including survivor data) raise ``ValueError``.
+    Stationary fields count unchanged positions regardless of action (stays
+    included); ``same_target_conflict_*`` fields count shared intended
+    destinations (see module docstring).
     """
     transitions = _transitions(episode)
     positions = _positions_series(episode)
@@ -260,12 +302,14 @@ def diagnose_episode(episode: Any, *, step_budget: int | None = None) -> dict[st
 
     stay_count = 0
     blocked_count = 0
+    stationary_count = 0
     stationary_steps_any = 0
-    conflict_events = 0
-    conflict_steps = 0
-    conflict_drone_steps = 0
-    conflict_blocked = 0
-    conflict_successful = 0
+    # Shared intended destinations, reported as same_target_conflict_*.
+    shared_events = 0
+    shared_steps = 0
+    shared_drone_steps = 0
+    shared_blocked = 0
+    shared_successful = 0
     # Per-drone "previous transition was stationary (any action)" flags.
     previous_unchanged = [False] * n_drones
     two_consecutive_stationary = 0
@@ -280,13 +324,21 @@ def diagnose_episode(episode: Any, *, step_budget: int | None = None) -> dict[st
         starts = positions[step_index]
         ends = positions[step_index + 1]
         intended: dict[Cell, list[int]] = {}
-        step_blocked = False
+        step_stationary = False
         for drone, action in enumerate(actions):
             if action not in ACTION_DELTAS:
                 raise ValueError(
                     f"transition {step_index} drone {drone} has unknown action {action!r}"
                 )
             unchanged = ends[drone] == starts[drone]
+            # Stationary is about the realized position, regardless of
+            # action: stays and blocked moves both count (blocked moves
+            # additionally count in blocked_count below).
+            if unchanged:
+                stationary_count += 1
+                step_stationary = True
+                if previous_unchanged[drone]:
+                    two_consecutive_stationary += 1
             if action == "stay":
                 stay_count += 1
             else:
@@ -295,25 +347,24 @@ def diagnose_episode(episode: Any, *, step_budget: int | None = None) -> dict[st
                 intended.setdefault(target, []).append(drone)
                 if unchanged:
                     blocked_count += 1
-                    step_blocked = True
-                    if previous_unchanged[drone]:
-                        two_consecutive_stationary += 1
             previous_unchanged[drone] = unchanged
-        if step_blocked:
+        if step_stationary:
             stationary_steps_any += 1
-        conflicts_here = [
+        # Every shared intended destination counts, including one occupied
+        # at step start targeted by >=2 movers.
+        shared_here = [
             (target, drones) for target, drones in intended.items() if len(drones) > 1
         ]
-        if conflicts_here:
-            conflict_steps += 1
-            conflict_events += len(conflicts_here)
-            for target, drones in conflicts_here:
-                conflict_drone_steps += len(drones)
+        if shared_here:
+            shared_steps += 1
+            shared_events += len(shared_here)
+            for target, drones in shared_here:
+                shared_drone_steps += len(drones)
                 for drone in drones:
                     if ends[drone] == target:
-                        conflict_successful += 1
+                        shared_successful += 1
                     elif ends[drone] == starts[drone]:
-                        conflict_blocked += 1
+                        shared_blocked += 1
 
     reversals = 0
     for drone in range(n_drones):
@@ -325,14 +376,37 @@ def diagnose_episode(episode: Any, *, step_budget: int | None = None) -> dict[st
 
     drone_steps = sum(len(list(t.actions)) for t in transitions)
     non_stay_count = drone_steps - stay_count
-    found, total_survivors, remaining = _survivor_counts(episode)
-    completed = total_survivors == 0 or found >= total_survivors
     window_used, no_growth_count, no_growth_fraction = final_window_no_growth(episode)
-    collisions_info = None
-    for source in (getattr(episode, "final_info", None), getattr(episode, "summary", None)):
-        if isinstance(source, Mapping) and source.get("collisions") is not None:
-            collisions_info = int(source["collisions"])
-            break
+    if isinstance(episode, EpisodeResult):
+        # Canonical metrics: completion (mission_efficiency not None),
+        # final coverage (exploration_coverage), collisions
+        # (collision_frequency). Found/total are read from the same summary
+        # fields compute_episode_metrics requires; EpisodeMetrics carries
+        # only their ratio. Missing fields are an error, never a vacuous
+        # zero-survivor completion.
+        try:
+            canonical = compute_episode_metrics(episode)
+            summary = episode.summary
+            total_survivors = int(summary["total_survivors"])
+            found = int(summary["found_count"])
+        except KeyError as error:
+            raise ValueError(
+                f"canonical EpisodeResult summary is missing required metrics "
+                f"field {error} (survivor/coverage/collision data); refusing "
+                f"to treat missing survivor data as a zero-survivor episode"
+            ) from error
+        remaining = max(0, total_survivors - found)
+        completed = canonical.mission_efficiency is not None
+        final_coverage = float(canonical.exploration_coverage)
+        collisions_info = int(canonical.collision_frequency)
+    else:
+        found, total_survivors, remaining = _survivor_counts(episode)
+        completed = total_survivors == 0 or found >= total_survivors
+        collisions_info = None
+        for source in (getattr(episode, "final_info", None), getattr(episode, "summary", None)):
+            if isinstance(source, Mapping) and source.get("collisions") is not None:
+                collisions_info = int(source["collisions"])
+                break
 
     def _ratio(numerator: float, denominator: float) -> float:
         return float(numerator) / float(denominator) if denominator else 0.0
@@ -355,15 +429,15 @@ def diagnose_episode(episode: Any, *, step_budget: int | None = None) -> dict[st
         "blocked_move_attempt_count": blocked_count,
         "blocked_move_attempt_fraction": _ratio(blocked_count, drone_steps),
         "blocked_move_attempt_rate_among_non_stay": _ratio(blocked_count, non_stay_count),
-        "stationary_drone_steps": blocked_count,
-        "stationary_fraction": _ratio(blocked_count, drone_steps),
+        "stationary_drone_steps": stationary_count,
+        "stationary_fraction": _ratio(stationary_count, drone_steps),
         "stationary_steps_any_drone": stationary_steps_any,
         "two_consecutive_stationary_drone_steps": two_consecutive_stationary,
-        "same_target_conflict_events": conflict_events,
-        "same_target_conflict_steps": conflict_steps,
-        "same_target_conflict_drone_steps": conflict_drone_steps,
-        "same_target_conflict_blocked_drone_steps": conflict_blocked,
-        "same_target_conflict_successful_drone_steps": conflict_successful,
+        "same_target_conflict_events": shared_events,
+        "same_target_conflict_steps": shared_steps,
+        "same_target_conflict_drone_steps": shared_drone_steps,
+        "same_target_conflict_blocked_drone_steps": shared_blocked,
+        "same_target_conflict_successful_drone_steps": shared_successful,
         "two_step_reversal_count": reversals,
         "two_step_reversal_eligible_windows": reversal_windows,
         "two_step_reversal_fraction": _ratio(reversals, reversal_windows),
@@ -453,13 +527,36 @@ def run_validation_diagnostics(
     policy: Any = None,
     split: str = "validation",
 ) -> dict[str, Any]:
-    """Run ``policy`` (or a checkpoint) on ``split`` seeds and summarize.
+    """Run ``policy`` (or a checkpoint) on validation seeds and summarize.
 
-    With ``policy=None`` the checkpoint is resolved via
-    :func:`aeromarl.checkpoint.resolve_checkpoint` for ``preset``; an explicit
-    ``policy`` callable (used by tests) takes precedence and ``checkpoint`` is
-    ignored for action selection but still recorded in the summary.
+    Validation-only: ``split`` must be ``"validation"`` and any explicit
+    ``seeds`` must lie inside ``seeds_for_split("validation")``; anything
+    else raises ``ValueError`` before any episode runs, so the ``"validation"``
+    output label can never describe a non-validation run. (The pure
+    :func:`diagnose_episode` / :func:`summarize_episodes` functions remain
+    split-agnostic for synthetic tests.) With ``policy=None`` the checkpoint
+    is resolved via :func:`aeromarl.checkpoint.resolve_checkpoint` for
+    ``preset``; an explicit ``policy`` callable (used by tests) takes
+    precedence and ``checkpoint`` is ignored for action selection but still
+    recorded in the summary.
     """
+    if split != "validation":
+        raise ValueError(
+            f"validation diagnostics require split='validation', got {split!r}"
+        )
+    validation_seeds = seeds_for_split("validation")
+    if seeds is None:
+        resolved_seeds = tuple(validation_seeds)
+    else:
+        resolved_seeds = tuple(int(seed) for seed in seeds)
+        allowed = set(validation_seeds)
+        outside = [seed for seed in resolved_seeds if seed not in allowed]
+        if outside:
+            raise ValueError(
+                f"seeds {outside} are outside the 'validation' split "
+                f"({validation_seeds[0]}..{validation_seeds[-1]}); validation "
+                f"diagnostics refuse non-validation seeds"
+            )
     config = preset_config(preset)
     if policy is None:
         if checkpoint is None:
@@ -469,7 +566,6 @@ def run_validation_diagnostics(
         )
     else:
         resolved_policy = policy
-    resolved_seeds = tuple(seeds_for_split(split)) if seeds is None else tuple(int(s) for s in seeds)
     environment = AeroMARLEnv(config)
     episodes = [run_episode(environment, resolved_policy, seed) for seed in resolved_seeds]
     return summarize_episodes(

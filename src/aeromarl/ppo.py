@@ -420,15 +420,33 @@ def make_ppo_optimizer(
     return torch.optim.Adam(parameters, lr=resolved.learning_rate)
 
 
-def _normalize_advantages(advantages: torch.Tensor) -> torch.Tensor:
-    """Population-normalize detached advantages: ``(a-mean)/std.clamp_min(1e-8)``.
+_ADVANTAGE_STD_EPSILON = 1e-12
 
-    Constant or singleton inputs normalize to zeros (finite, no NaN).
+
+def _normalize_advantages(advantages: torch.Tensor) -> torch.Tensor:
+    """Population-normalize detached advantages, computed in float64.
+
+    ``(a - mean) / std`` uses the population standard deviation
+    (``correction=0``) of the float64-cast detached input, and the result
+    is cast back to the input dtype. Computing in float64 and applying no
+    clamp in the input dtype avoids two low-precision failure modes:
+    float32 mean-subtraction residue on constant inputs being amplified
+    by a tiny computed std, and ``clamp_min(1e-8)`` rounding to zero in
+    float16 (which could yield 0/0 NaN).
+
+    Constant or singleton inputs, and inputs whose float64 population
+    std is at or below ``_ADVANTAGE_STD_EPSILON`` (1e-12, absolute),
+    normalize to zeros in the input dtype (finite, no NaN).
     """
 
     detached = advantages.detach()
-    std = detached.std(correction=0)
-    return (detached - detached.mean()) / std.clamp_min(1e-8)
+    if detached.numel() == 0:
+        return torch.zeros_like(detached)
+    computed = detached.to(torch.float64)
+    std = computed.std(correction=0)
+    if float(std.item()) <= _ADVANTAGE_STD_EPSILON:
+        return torch.zeros_like(detached)
+    return ((computed - computed.mean()) / std).to(detached.dtype)
 
 
 def _grad_norm(parameters: list[torch.Tensor]) -> float:
@@ -736,20 +754,30 @@ def ppo_update_step(
             )
             optimizer.zero_grad(set_to_none=True)
             losses.total_loss.backward()
-            # Separate pre-clip norms are always measured before any clipping.
-            actor_grad_norm_mb = _grad_norm(actor_parameters)
-            critic_grad_norm_mb = _grad_norm(critic_parameters)
             if resolved.separate_grad_clipping:
-                torch.nn.utils.clip_grad_norm_(
-                    actor_parameters, resolved.max_grad_norm
+                # clip_grad_norm_ returns the total norm before clipping.
+                actor_grad_norm_mb = float(
+                    torch.nn.utils.clip_grad_norm_(
+                        actor_parameters, resolved.max_grad_norm
+                    )
+                    .detach()
+                    .item()
                 )
-                torch.nn.utils.clip_grad_norm_(
-                    critic_parameters, resolved.max_grad_norm
+                critic_grad_norm_mb = float(
+                    torch.nn.utils.clip_grad_norm_(
+                        critic_parameters, resolved.max_grad_norm
+                    )
+                    .detach()
+                    .item()
                 )
                 grad_norm_mb = math.sqrt(
                     actor_grad_norm_mb**2 + critic_grad_norm_mb**2
                 )
             else:
+                # Separate pre-clip norms are measured before any clipping
+                # for reporting; the combined call returns its own norm.
+                actor_grad_norm_mb = _grad_norm(actor_parameters)
+                critic_grad_norm_mb = _grad_norm(critic_parameters)
                 grad_norm = torch.nn.utils.clip_grad_norm_(
                     parameters, resolved.max_grad_norm
                 )

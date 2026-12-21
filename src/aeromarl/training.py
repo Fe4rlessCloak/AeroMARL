@@ -17,7 +17,7 @@ import math
 import os
 import random
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -290,7 +290,8 @@ def _resolve_network_config(
     An explicit ``network_config`` (the small-network test seam) wins over
     the ``TrainingConfig`` architecture selection; otherwise the training
     config's actor/critic architecture identifiers are applied to a default
-    ``NetworkConfig``.
+    ``NetworkConfig``. Callers persist the returned (effective)
+    architectures, not the ``TrainingConfig`` identifiers, when they differ.
     """
 
     if network_config is not None:
@@ -348,6 +349,23 @@ def run_training(
         device=resolved_device,
     )
     resolved_network_config = policy.network_config
+    # Persist the effective architectures actually trained: an explicit
+    # network_config seam wins over TrainingConfig's identifiers, so
+    # checkpoint/log metadata must not claim the TrainingConfig values.
+    effective_config = (
+        resolved_config
+        if (
+            resolved_config.actor_architecture
+            == resolved_network_config.actor_architecture
+            and resolved_config.critic_architecture
+            == resolved_network_config.critic_architecture
+        )
+        else replace(
+            resolved_config,
+            actor_architecture=resolved_network_config.actor_architecture,
+            critic_architecture=resolved_network_config.critic_architecture,
+        )
+    )
 
     if results_dir is None:
         run_directory = DEFAULT_TRAINING_RESULTS_DIR / (
@@ -570,7 +588,7 @@ def run_training(
         preset=resolved_config.preset,
         training_seed=resolved_config.seed,
         config=resolved_env_config,
-        training_config=resolved_config.to_dict(),
+        training_config=effective_config.to_dict(),
         code_commit=resolved_commit,
         device=device_name,
         environment_steps=best_validation.environment_steps,
@@ -588,7 +606,7 @@ def run_training(
     )
     write_training_log(
         log_json_path,
-        config=resolved_config,
+        config=effective_config,
         env_config=resolved_env_config,
         network_config=resolved_network_config,
         seed=resolved_config.seed,
@@ -602,7 +620,7 @@ def run_training(
         best_validation=best_validation,
     )
     return TrainingResult(
-        config=resolved_config,
+        config=effective_config,
         env_config=resolved_env_config,
         seed=resolved_config.seed,
         device=device_name,

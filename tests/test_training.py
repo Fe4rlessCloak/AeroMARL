@@ -231,6 +231,10 @@ def test_resolve_network_config_uses_training_architectures_without_explicit():
 
 
 def test_resolve_network_config_explicit_config_wins():
+    # The explicit seam wins; run_training persists the effective
+    # (explicit) architectures in metadata/log/result.config, verified by
+    # test_run_training_wires_training_config_architectures (and its
+    # reverse-direction counterpart below).
     from aeromarl.training import _resolve_network_config
 
     explicit = tiny_network_config()
@@ -264,6 +268,40 @@ def test_run_training_wires_training_config_architectures(tmp_path):
     loaded = load_checkpoint(result.checkpoint_path)
     assert loaded.network_config.actor_architecture == "ego"
     assert loaded.network_config.critic_architecture == "summary"
+    # Persisted metadata/log/result record the effective (injected)
+    # architectures, superseding the TrainingConfig defaults ("legacy").
+    assert loaded.metadata.training_config["actor_architecture"] == "ego"
+    assert loaded.metadata.training_config["critic_architecture"] == "summary"
+    assert result.config.actor_architecture == "ego"
+    assert result.config.critic_architecture == "summary"
+    payload = json.loads(result.log_json_path.read_text(encoding="utf-8"))
+    assert payload["config"]["actor_architecture"] == "ego"
+    assert payload["config"]["critic_architecture"] == "summary"
+    assert payload["config"] == loaded.metadata.training_config
+
+
+def test_run_training_persists_effective_architectures_over_config(tmp_path):
+    # Reverse direction: TrainingConfig asks for ego/summary, but the
+    # injected tiny network is legacy — persisted metadata must say legacy.
+    result = run_training(
+        tiny_training_config(
+            actor_architecture="ego", critic_architecture="summary"
+        ),
+        device="cpu",
+        results_dir=tmp_path / "effective-arch",
+        code_commit="test-commit",
+        network_config=tiny_network_config(),
+    )
+
+    loaded = load_checkpoint(result.checkpoint_path)
+    assert loaded.network_config.actor_architecture == "legacy"
+    assert loaded.network_config.critic_architecture == "legacy"
+    assert loaded.metadata.training_config["actor_architecture"] == "legacy"
+    assert loaded.metadata.training_config["critic_architecture"] == "legacy"
+    assert result.config.actor_architecture == "legacy"
+    assert result.config.critic_architecture == "legacy"
+    payload = json.loads(result.log_json_path.read_text(encoding="utf-8"))
+    assert payload["config"] == loaded.metadata.training_config
 
 
 def test_training_config_loads_yaml_and_applies_overrides(tmp_path: Path):

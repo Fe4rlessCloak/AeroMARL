@@ -59,11 +59,8 @@ class TrainingConfig:
     entropy_coef: float = _PPO_DEFAULTS.entropy_coef
     value_coef: float = _PPO_DEFAULTS.value_coef
     max_grad_norm: float = _PPO_DEFAULTS.max_grad_norm
-    # Opt-in PPO behaviors (implemented in ppo.py by their owner agent);
-    # declared here so TrainingConfig stays in sync with PPOConfig's
-    # _PPO_FIELD_NAMES derivation once those fields land there.
-    normalize_advantages: bool = False
-    separate_grad_clipping: bool = False
+    normalize_advantages: bool = _PPO_DEFAULTS.normalize_advantages
+    separate_grad_clipping: bool = _PPO_DEFAULTS.separate_grad_clipping
     validation_interval_steps: int = 20_000
     validation_scenario_count: int = 30
     validate_at_start: bool = True
@@ -104,9 +101,8 @@ class TrainingConfig:
         seeds_for_split("validation", count=self.validation_scenario_count)
         if not isinstance(self.validate_at_start, bool):
             raise ValueError("validate_at_start must be a boolean")
-        for name in ("normalize_advantages", "separate_grad_clipping"):
-            if not isinstance(getattr(self, name), bool):
-                raise ValueError(f"{name} must be a boolean")
+        # normalize_advantages/separate_grad_clipping are validated by the
+        # PPOConfig construction above (same ValueError/message).
         if (
             not isinstance(self.actor_architecture, str)
             or self.actor_architecture not in ACTOR_ARCHITECTURES
@@ -143,7 +139,13 @@ class TrainingConfig:
 
     @classmethod
     def from_dict(cls, data: Any) -> "TrainingConfig":
-        """Rebuild training settings, rejecting unknown or missing keys."""
+        """Rebuild training settings.
+
+        Rejects unknown keys and missing required keys. The four fields
+        ``actor_architecture``, ``critic_architecture``,
+        ``normalize_advantages`` and ``separate_grad_clipping`` are
+        legacy-optional: when absent their dataclass defaults apply.
+        """
 
         if not isinstance(data, Mapping):
             raise ValueError("training config must be a mapping")

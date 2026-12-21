@@ -440,6 +440,133 @@ def test_legacy_actor_behavior_unchanged_same_seed_same_logits():
     assert first(*inputs).shape == (2, 2, 5)
 
 
+# --- Legacy golden references frozen from main ----------------------------
+# Provenance: expected values below were generated on 2026-12-21 from the
+# pre-PR main-branch code at commit
+# 3f22e7e5027a26482b631e33bbb02246f72138af, run from a temporary detached
+# worktree of that commit (PYTHONPATH=<worktree>/src) with the legacy
+# (pre-architecture-fields) NetworkConfig. Config used there and here:
+# actor/sensor/critic conv channels (4, 8), actor_hidden_dim=16,
+# critic_hidden_dim=12 (all other fields at main's defaults). Networks were
+# constructed under torch.manual_seed(12345) (actor) / torch.manual_seed(67890)
+# (critic), in eval/no_grad. Inputs come from _legacy_golden_inputs below
+# (torch.Generator().manual_seed(20261221): memory (2,3,32,32) rand with a
+# 16-side valid channel and zeros outside it, sensor (2,4,7,7), position
+# (2,2), step_progress (2,), critic grid (2,6,32,32), drawn in that order).
+# Unlike the same-seed tests above, these compare the *current* code against
+# those frozen historical outputs/key sets, so a legacy-path regression
+# versus main cannot pass by construction. Tolerance is tight
+# (rtol/atol=1e-6); CPU float32 conv/linear is deterministic for a fixed
+# module/order graph, and the literals below carry 10 significant digits.
+
+
+def _legacy_golden_inputs():
+    generator = torch.Generator().manual_seed(20261221)
+    memory = torch.rand(2, 3, 32, 32, generator=generator)
+    # Valid channel (index 2) marks a 16-side valid map inside the 32x32 pad;
+    # channels 0/1 are zero outside that valid region.
+    memory[:, 2, :, :] = 0.0
+    memory[:, 2, :16, :16] = 1.0
+    memory[:, 0, 16:, :] = 0.0
+    memory[:, 0, :, 16:] = 0.0
+    memory[:, 1, 16:, :] = 0.0
+    memory[:, 1, :, 16:] = 0.0
+    sensor = torch.rand(2, 4, 7, 7, generator=generator)
+    position = torch.rand(2, 2, generator=generator)
+    step_progress = torch.rand(2, generator=generator)
+    critic_grid = torch.rand(2, 6, 32, 32, generator=generator)
+    return memory, sensor, position, step_progress, critic_grid
+
+
+def _legacy_golden_config():
+    return NetworkConfig(
+        actor_conv_channels=(4, 8),
+        sensor_conv_channels=(4, 8),
+        critic_conv_channels=(4, 8),
+        actor_hidden_dim=16,
+        critic_hidden_dim=12,
+    )
+
+
+def test_legacy_actor_matches_main_golden_values_keys_and_shapes():
+    config = _legacy_golden_config()
+    torch.manual_seed(12345)
+    actor = ActorNetwork(config).eval()
+    memory, sensor, position, step_progress, _ = _legacy_golden_inputs()
+
+    with torch.no_grad():
+        logits = actor(memory, sensor, position, step_progress)
+
+    expected = torch.tensor(
+        [
+            [-0.2174240947, 0.1303802133, -0.1098206863, -0.08332013339, -0.03556913882],
+            [-0.2176948488, 0.1314563155, -0.1078106165, -0.08490557969, -0.03461072221],
+        ]
+    )
+    torch.testing.assert_close(logits, expected, rtol=1e-6, atol=1e-6)
+
+    state = actor.state_dict()
+    assert set(state) == {
+        "memory_encoder.0.weight", "memory_encoder.0.bias",
+        "memory_encoder.2.weight", "memory_encoder.2.bias",
+        "sensor_encoder.0.weight", "sensor_encoder.0.bias",
+        "sensor_encoder.2.weight", "sensor_encoder.2.bias",
+        "action_head.0.weight", "action_head.0.bias",
+        "action_head.2.weight", "action_head.2.bias",
+        "action_head.4.weight", "action_head.4.bias",
+    }
+    assert {key: tuple(value.shape) for key, value in state.items()} == {
+        "memory_encoder.0.weight": (4, 3, 3, 3),
+        "memory_encoder.0.bias": (4,),
+        "memory_encoder.2.weight": (8, 4, 3, 3),
+        "memory_encoder.2.bias": (8,),
+        "sensor_encoder.0.weight": (4, 4, 3, 3),
+        "sensor_encoder.0.bias": (4,),
+        "sensor_encoder.2.weight": (8, 4, 3, 3),
+        "sensor_encoder.2.bias": (8,),
+        "action_head.0.weight": (16, 907),
+        "action_head.0.bias": (16,),
+        "action_head.2.weight": (16, 16),
+        "action_head.2.bias": (16,),
+        "action_head.4.weight": (5, 16),
+        "action_head.4.bias": (5,),
+    }
+
+
+def test_legacy_critic_matches_main_golden_values_keys_and_shapes():
+    config = _legacy_golden_config()
+    torch.manual_seed(67890)
+    critic = CriticNetwork(config).eval()
+    _, _, _, step_progress, critic_grid = _legacy_golden_inputs()
+
+    with torch.no_grad():
+        values = critic(critic_grid, step_progress)
+
+    expected = torch.tensor([-0.03363157809, -0.03369797394])
+    torch.testing.assert_close(values, expected, rtol=1e-6, atol=1e-6)
+
+    state = critic.state_dict()
+    assert set(state) == {
+        "grid_encoder.0.weight", "grid_encoder.0.bias",
+        "grid_encoder.2.weight", "grid_encoder.2.bias",
+        "value_head.0.weight", "value_head.0.bias",
+        "value_head.2.weight", "value_head.2.bias",
+        "value_head.4.weight", "value_head.4.bias",
+    }
+    assert {key: tuple(value.shape) for key, value in state.items()} == {
+        "grid_encoder.0.weight": (4, 6, 3, 3),
+        "grid_encoder.0.bias": (4,),
+        "grid_encoder.2.weight": (8, 4, 3, 3),
+        "grid_encoder.2.bias": (8,),
+        "value_head.0.weight": (12, 513),
+        "value_head.0.bias": (12,),
+        "value_head.2.weight": (12, 12),
+        "value_head.2.bias": (12,),
+        "value_head.4.weight": (1, 12),
+        "value_head.4.bias": (1,),
+    }
+
+
 # --- Issue #22 P6: summary centralized critic ------------------------------
 
 

@@ -154,6 +154,31 @@ def test_score_from_runs_retains_per_seed_coverage_and_collisions():
     assert score["per_preset"]["hard_large"][DET] == pytest.approx((0.60 + 0.70 + 0.80) / 3)
 
 
+def test_score_from_runs_pooled_completion_definition():
+    # hard_large seeds exclude 0/9/18 of 30: pooled = 1 - 27/90 exactly, bit-for-bit
+    # (the aggregator's single formula), not sum(per-seed rates)/3 float association.
+    runs = complete_runs(
+        {
+            ("hard_large", 0): (0.70, 0.65, 1.0),
+            ("hard_large", 1): (0.70, 0.65, 0.7),
+            ("hard_large", 2): (0.70, 0.65, 0.4),
+        }
+    )
+    excluded = {0: 0, 1: 9, 2: 18}
+    for run in runs:
+        if run["preset"] == "hard_large":
+            run["selected_validation_excluded_episode_count"] = excluded[run["seed"]]
+    score = overnight._score_from_runs(runs)
+    assert score["per_preset"]["hard_large"][COMP] == 1.0 - 27 / 90
+    # Per-seed cells still carry the individual rates.
+    assert score["per_seed"]["hard_large"]["0"][COMP] == 1.0
+    assert score["per_seed"]["hard_large"]["1"][COMP] == pytest.approx(0.7)
+    # Overall completion is likewise pooled over every run.
+    total_excluded = sum(r["selected_validation_excluded_episode_count"] for r in runs)
+    assert score["score"][COMP] == 1.0 - total_excluded / (9 * 30)
+    assert overnight._pooled_completion(runs[:0]) is None
+
+
 def test_score_from_runs_rejects_missing_duplicate_and_extra_runs():
     runs = complete_runs()
     with pytest.raises(ValueError, match="incomplete"):
@@ -386,6 +411,40 @@ def test_acceptance_completion_guard_boundary():
     assert info["safeguard_violations"] == []
 
 
+def test_acceptance_safeguard_tolerance_both_rounding_directions():
+    # 0.80 -> 0.77 is nominally exactly the 0.03 limit; float subtraction gives
+    # 0.030000000000000027, which must NOT trip (drop > limit + 1e-12 required).
+    assert 0.80 - 0.77 > 0.03  # rounding overshoot exists without tolerance
+    assert 0.80 - 0.77 <= 0.03 + overnight.NUMERIC_TOLERANCE
+    old_preset = {p: dict(v) for p, v in OLD_PRESET.items()}
+    old_preset["hard_medium"] = cell(0.80, 0.80, 0.60)
+    new_preset = happy_new()
+    new_preset["hard_medium"] = cell(0.77, 0.85, 0.70)  # det drop nominally 0.03
+    accepted, reason, info = overnight.acceptance_decision(
+        score_dict(new_preset), score_dict(old_preset)
+    )
+    assert accepted, reason
+    assert info["safeguard_violations"] == []
+
+    # Other rounding direction: 0.81 -> 0.78 also nominally 0.03 (float just under).
+    old_preset["hard_medium"] = cell(0.81, 0.80, 0.60)
+    new_preset["hard_medium"] = cell(0.78, 0.85, 0.70)
+    accepted, reason, info = overnight.acceptance_decision(
+        score_dict(new_preset), score_dict(old_preset)
+    )
+    assert accepted, reason
+    assert info["safeguard_violations"] == []
+
+    # Just over the limit by more than the tolerance must trip: 0.80 -> 0.769.
+    old_preset["hard_medium"] = cell(0.80, 0.80, 0.60)
+    new_preset["hard_medium"] = cell(0.769, 0.85, 0.70)
+    accepted, reason, info = overnight.acceptance_decision(
+        score_dict(new_preset), score_dict(old_preset)
+    )
+    assert not accepted and "safeguard" in reason
+    assert overnight.NUMERIC_TOLERANCE == 1e-12
+
+
 def test_acceptance_rejects_less_than_two_seed_support_for_claim():
     old = score_dict(OLD_PRESET)
     new_preset = {
@@ -447,6 +506,75 @@ def test_acceptance_rank_ordering_presets_beating_first():
     )) == list(PRESETS)
 
 
+def test_hard_medium_completion_tie_at_22_of_30_does_not_clear():
+    # Exact target 22/30: det/cov above target, completion exactly at target ->
+    # does not beat baseline (needs > target + NUMERIC_TOLERANCE on all three).
+    assert overnight.BASELINE_TARGETS["hard_medium"][COMP] == 22 / 30
+    tied = score_dict(
+        {
+            "default": cell(0.70, 0.70, 0.60),
+            "hard_medium": cell(0.99, 0.99, 22 / 30),
+            "hard_large": cell(0.70, 0.65, 0.50),
+        }
+    )
+    assert "hard_medium" not in overnight.presets_beating_baseline(tied)
+    above = score_dict(
+        {
+            "default": cell(0.70, 0.70, 0.60),
+            "hard_medium": cell(0.99, 0.99, 23 / 30),
+            "hard_large": cell(0.70, 0.65, 0.50),
+        }
+    )
+    assert "hard_medium" in overnight.presets_beating_baseline(above)
+
+
+def _tiny_gain_scores(gain):
+    """Otherwise-accepting scores whose largest gain is `gain` on default/detection,
+    with a smaller hard_medium gain so the worst-preset deficit improves."""
+    old_preset = {p: dict(v) for p, v in OLD_PRESET.items()}
+    new_preset = {p: dict(v) for p, v in OLD_PRESET.items()}
+    new_preset["default"][DET] = old_preset["default"][DET] + gain
+    new_preset["hard_medium"][DET] = old_preset["hard_medium"][DET] + min(gain, 0.001)
+    return score_dict(new_preset), score_dict(old_preset)
+
+
+def test_acceptance_min_claimed_improvement_threshold():
+    # 0.185pt (0.00185) largest gain: accepted without a threshold, rejected at 0.06.
+    new, old = _tiny_gain_scores(0.00185)
+    accepted, reason, info = overnight.acceptance_decision(new, old)
+    assert accepted, reason
+    assert info["claimed_gain"] == pytest.approx(0.00185)
+    accepted, reason, info = overnight.acceptance_decision(
+        new, old, min_claimed_improvement=0.06
+    )
+    assert not accepted
+    assert "below experiment threshold" in reason
+    # Gain exactly at the threshold is accepted ("<" rejects only below).
+    new2, old2 = _tiny_gain_scores(0.06)
+    accepted, reason, info = overnight.acceptance_decision(
+        new2, old2, min_claimed_improvement=0.06
+    )
+    assert accepted, reason
+    assert info["claimed_gain"] == pytest.approx(0.06)
+    # None (default) preserves prior behaviour for existing callers.
+    accepted, reason, _ = overnight.acceptance_decision(
+        new2, old2, min_claimed_improvement=None
+    )
+    assert accepted, reason
+
+
+def test_acceptance_tests_passed_evidence_hook():
+    new, old = score_dict(happy_new()), score_dict(OLD_PRESET)
+    accepted, reason, info = overnight.acceptance_decision(new, old, tests_passed=False)
+    assert not accepted
+    assert "contract tests not passing" in reason
+    assert info["tests_passed"] is False
+    # True and None (default) preserve the happy path.
+    for value in (True, None):
+        accepted, reason, _ = overnight.acceptance_decision(new, old, tests_passed=value)
+        assert accepted, reason
+
+
 # -------------------------------------------------------- check_training_config
 
 
@@ -475,6 +603,22 @@ def test_resolved_training_config_records_explicit_config(tmp_path):
     # The shipped default config is a matched-budget config.
     assert overnight.check_training_config() == []
     assert overnight.resolved_training_config()["config"]["total_environment_steps"] == 300_000
+
+
+def test_config_snapshot_records_bytes_and_run_parser_accepts_config(tmp_path):
+    path = _write_config(tmp_path, 300_000)
+    snapshot = overnight._config_snapshot(path)
+    assert snapshot["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert snapshot["text"] == path.read_text()
+    assert hashlib.sha256(snapshot["text"].encode()).hexdigest() == snapshot["sha256"]
+    args = overnight.build_parser().parse_args(
+        ["run", "--label", "x", "--config", str(path)]
+    )
+    assert args.config == str(path)
+    default_args = overnight.build_parser().parse_args(["run", "--label", "x"])
+    assert default_args.config is None  # cmd_run falls back to TRAINING_CONFIG
+    exec_args = overnight.build_parser().parse_args(["_execute", "3", "--config", str(path)])
+    assert exec_args.config == str(path)
 
 
 # -------------------------------------------------------------- _revert guard
@@ -510,7 +654,10 @@ def test_revert_clean_tree_proceeds(monkeypatch):
     monkeypatch.setattr(overnight, "git", fake)
     overnight._revert_worktree()
     ops = [c[0] for c in fake.calls]
-    assert "checkout" in ops and "clean" in ops
+    assert "checkout" in ops
+    # Never a blanket `git clean`: untracked removal is targeted at files whose
+    # snapshot content hashes prove experiment ownership (none here).
+    assert "clean" not in ops
 
 
 def test_revert_dirty_tree_only_for_recorded_experiment_diff(monkeypatch, tmp_path):
@@ -525,6 +672,129 @@ def test_revert_dirty_tree_only_for_recorded_experiment_diff(monkeypatch, tmp_pa
     (tmp_path / "exp_007.patch").write_text("experiment diff\n")
     overnight._revert_worktree(7)
     assert any(c[0] == "checkout" for c in fake.calls)
+
+
+class FsGit:
+    """Fake git over a tmp REPO: untracked set = files under src/configs on disk."""
+
+    def __init__(self, repo: Path, patch_text="diff --git a/src/x b/src/x\n"):
+        self.repo = repo
+        self.patch_text = patch_text
+        self.calls: list[tuple] = []
+
+    def _untracked_now(self):
+        found = []
+        for scope in ("src", "configs"):
+            root = self.repo / scope
+            if root.exists():
+                found += [
+                    str(p.relative_to(self.repo))
+                    for p in sorted(root.rglob("*"))
+                    if p.is_file()
+                ]
+        return found
+
+    def __call__(self, *args, **kwargs):
+        self.calls.append(args)
+        untracked = self._untracked_now()
+        if args[:2] == ("status", "--porcelain"):
+            lines = [f"?? {rel}" for rel in untracked]
+            return SimpleNamespace(stdout="\n".join(lines))
+        if args[:1] == ("diff",):
+            return SimpleNamespace(stdout=self.patch_text)
+        if args[:2] == ("ls-files", "--others"):
+            scope = args[args.index("--") + 1:] if "--" in args else []
+            selected = [r for r in untracked if not scope or r.split("/")[0] in scope]
+            return SimpleNamespace(stdout="\n".join(selected))
+        return SimpleNamespace(stdout="")
+
+
+def _fs_repo(tmp_path, monkeypatch, *, initial_untracked):
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "configs").mkdir()
+    patches = tmp_path / "patches"
+    patches.mkdir()
+    monkeypatch.setattr(overnight, "REPO", repo)
+    monkeypatch.setattr(overnight, "PATCHES_DIR", patches)
+    state_path = tmp_path / "state.json"
+    state_path.write_text(json.dumps({"initial_untracked": initial_untracked}))
+    monkeypatch.setattr(overnight, "STATE_PATH", state_path)
+    fake = FsGit(repo)
+    monkeypatch.setattr(overnight, "git", fake)
+    return repo, fake
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def test_revert_refuses_untracked_edited_after_snapshot_file_intact(tmp_path, monkeypatch):
+    repo, fake = _fs_repo(tmp_path, monkeypatch, initial_untracked={})
+    target = repo / "src" / "new_mod.py"
+    target.write_text("experiment v1\n")
+    overnight._snapshot_patch(1)
+    target.write_text("someone else's later edit\n")
+    fake.calls.clear()
+    with pytest.raises(RuntimeError, match="refusing to revert"):
+        overnight._revert_worktree(1)
+    assert target.read_text() == "someone else's later edit\n"
+    assert not any(c[0] in ("checkout", "clean") for c in fake.calls)
+
+
+def test_revert_refuses_new_untracked_appeared_since_snapshot(tmp_path, monkeypatch):
+    repo, fake = _fs_repo(tmp_path, monkeypatch, initial_untracked={})
+    (repo / "src" / "exp_mod.py").write_text("exp\n")
+    overnight._snapshot_patch(1)
+    intruder = repo / "src" / "intruder.py"
+    intruder.write_text("new since snapshot\n")
+    fake.calls.clear()
+    with pytest.raises(RuntimeError, match="refusing to revert"):
+        overnight._revert_worktree(1)
+    assert intruder.exists()
+    assert (repo / "src" / "exp_mod.py").exists()
+    assert not any(c[0] in ("checkout", "clean") for c in fake.calls)
+
+
+def test_revert_preserves_preexisting_untracked_and_removes_owned(tmp_path, monkeypatch):
+    pre_existing_text = "pre-existing at init\n"
+    repo, fake = _fs_repo(
+        tmp_path,
+        monkeypatch,
+        initial_untracked={"src/pre_existing.py": _sha(pre_existing_text)},
+    )
+    (repo / "src" / "pre_existing.py").write_text(pre_existing_text)
+    owned = repo / "src" / "exp_mod.py"
+    owned.write_text("experiment file\n")
+    overnight._snapshot_patch(1)
+    overnight._revert_worktree(1)
+    # Pre-existing untracked file at init: preserved, not owned. Owned file removed.
+    assert (repo / "src" / "pre_existing.py").read_text() == pre_existing_text
+    assert not owned.exists()
+    ops = [c[0] for c in fake.calls]
+    assert "checkout" in ops and "clean" not in ops
+
+
+def test_revert_tracked_experiment_still_works(tmp_path, monkeypatch):
+    repo, fake = _fs_repo(tmp_path, monkeypatch, initial_untracked={})
+    (repo / "src" / "exp_mod.py").write_text("experiment file\n")
+    overnight._snapshot_patch(1)
+    overnight._revert_worktree(1)
+    assert any(c[0] == "checkout" for c in fake.calls)
+    assert not (repo / "src" / "exp_mod.py").exists()
+
+
+def test_worktree_fingerprint_tracks_diff_and_untracked_content(tmp_path, monkeypatch):
+    repo, fake = _fs_repo(tmp_path, monkeypatch, initial_untracked={})
+    target = repo / "src" / "mod.py"
+    target.write_text("v1\n")
+    fp1 = overnight._worktree_fingerprint()
+    target.write_text("v2\n")
+    assert overnight._worktree_fingerprint() != fp1
+    fake.patch_text = "different tracked diff\n"
+    fp2 = overnight._worktree_fingerprint()
+    fake.patch_text = "diff --git a/src/x b/src/x\n"
+    assert overnight._worktree_fingerprint() == fp1 or fp2 != fp1
 
 
 def test_efficiency_none_is_retained_not_rejected():

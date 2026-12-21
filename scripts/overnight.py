@@ -61,7 +61,9 @@ BASELINE_TARGETS = {
     "hard_medium": {
         "survivor_detection_rate": 0.90666667,
         "exploration_coverage": 0.88372104,
-        "mission_completion_rate": 0.73333333,
+        # Exact: 22 of 30 validation missions complete (not the truncated 0.73333333,
+        # which a pooled 22/30 score would spuriously "beat").
+        "mission_completion_rate": 22 / 30,
     },
     "hard_large": {
         "survivor_detection_rate": 0.78888889,
@@ -74,6 +76,9 @@ PRIMARY_OUTCOMES = ("survivor_detection_rate", "exploration_coverage", "mission_
 MAX_DETECTION_DROP = 0.03
 MAX_COVERAGE_DROP = 0.03
 MAX_COMPLETION_DROP = 0.05
+# Float-rounding slack: a drop trips a safeguard only when it exceeds the limit
+# by more than this (e.g. 0.80 -> 0.77 is a nominal 0.03 drop and must not trip).
+NUMERIC_TOLERANCE = 1e-12
 
 # Files the loop may NOT edit (hash-checked before every training run).
 GUARDED = [
@@ -268,11 +273,33 @@ def _validate_complete_runs(runs: list[dict]) -> None:
         raise ValueError(f"incomplete evidence: missing runs {missing}, extra runs {extra}")
 
 
+def _pooled_completion(runs_group: list[dict]) -> float | None:
+    """Pooled mission completion: 1 - total_excluded/total_episodes over the group.
+
+    This is the single definition shared with the campaign aggregator (bit-for-bit),
+    rather than the mean of per-seed completion rates. Returns None when any run in
+    the group lacks episode/excluded counts (non-strict smoke plumbing only).
+    """
+    total_episodes = 0
+    total_excluded = 0
+    for run in runs_group:
+        episodes, excluded = _episode_count(run), _excluded_count(run)
+        if episodes is None or excluded is None or not _is_finite_number(episodes) or not _is_finite_number(excluded):
+            return None
+        total_episodes += episodes
+        total_excluded += excluded
+    if not total_episodes:
+        return None
+    return 1.0 - total_excluded / total_episodes
+
+
 def _score_from_runs(runs: list[dict], *, require_complete: bool = True) -> dict:
     """Score runs. By default requires complete evidence (see _validate_complete_runs).
 
     Per-seed cells retain every SCORE_METRIC (detection, coverage, efficiency,
-    completion, collisions), not only detection+completion.
+    completion, collisions), not only detection+completion. Per-preset and overall
+    mission_completion_rate are pooled (see _pooled_completion), never the mean of
+    per-seed/per-preset rates.
     """
     if require_complete:
         _validate_complete_runs(runs)
@@ -290,6 +317,9 @@ def _score_from_runs(runs: list[dict], *, require_complete: bool = True) -> dict
             )
             for name in SCORE_METRICS
         }
+        pooled = _pooled_completion(preset_runs)
+        if pooled is not None:
+            per_preset[preset]["mission_completion_rate"] = pooled
         per_seed[preset] = {}
         for r in preset_runs:
             if r.get("seed") is None:
@@ -300,6 +330,9 @@ def _score_from_runs(runs: list[dict], *, require_complete: bool = True) -> dict
             [per_preset[p][name] for p in PRESETS],
             strict=strict and name != "mission_efficiency",
         )
+    pooled_all = _pooled_completion(runs)
+    if pooled_all is not None:
+        overall["mission_completion_rate"] = pooled_all
     return {
         "score": overall,
         "per_preset": per_preset,
@@ -338,7 +371,7 @@ def presets_beating_baseline(score: dict) -> list[str]:
     beating = []
     for preset in PRESETS:
         m, b = _preset_metrics(score, preset), BASELINE_TARGETS[preset]
-        if all(m.get(k) is not None and m[k] > b[k] for k in PRIMARY_OUTCOMES):
+        if all(m.get(k) is not None and m[k] > b[k] + NUMERIC_TOLERANCE for k in PRIMARY_OUTCOMES):
             beating.append(preset)
     return beating
 
@@ -379,6 +412,30 @@ def _claimed_improvement(new_score: dict, old_score: dict) -> tuple[str, str]:
             if best_gain is None or gain > best_gain:
                 best_preset, best_metric, best_gain = preset, key, gain
     return best_preset, best_metric
+
+
+def _claimed_gain(new_score: dict, old_score: dict, preset: str, metric: str) -> float | None:
+    """Candidate-incumbent gain on the claimed (preset, metric) cell.
+
+    Reference is the incumbent per-preset mean; when the incumbent has no stored
+    per-seed evidence for the preset (or no finite per-preset value), the
+    BaselineExplorer target for that preset/metric is the reference instead --
+    the same fallback _seed_support uses for direct callers. (Via
+    acceptance_decision the fallback is unreachable: incomplete incumbent
+    evidence is rejected before the claim is derived.)
+    """
+    cand = _preset_metrics(new_score, preset).get(metric)
+    if not _is_finite_number(cand):
+        return None
+    incumbent_per_seed = (old_score.get("per_seed") or {}).get(preset)
+    ref = (
+        _preset_metrics(old_score, preset).get(metric)
+        if incumbent_per_seed
+        else BASELINE_TARGETS[preset][metric]
+    )
+    if not _is_finite_number(ref):
+        ref = BASELINE_TARGETS[preset][metric]
+    return float(cand) - float(ref)
 
 
 def _seed_support(
@@ -466,6 +523,9 @@ def acceptance_decision(
     old_score: dict,
     claimed_preset: str | None = None,
     claimed_metric: str | None = None,
+    *,
+    min_claimed_improvement: float | None = None,
+    tests_passed: bool | None = None,
 ) -> tuple[bool, str, dict]:
     """Per-preset rank acceptance with safeguards and seed support. See playbook.
 
@@ -474,6 +534,14 @@ def acceptance_decision(
     primary outcomes, not cleared by the incumbent) without worsening the
     worst-preset deficit. Clearing another preset while worsening the worst
     deficit is rejected.
+
+    Optional evidence hooks (keyword-only; None preserves prior behaviour):
+    ``tests_passed=False`` rejects outright ("contract tests not passing") --
+    the harness never runs pytest itself; the caller/aggregator passes fresh
+    evidence. ``min_claimed_improvement`` rejects when the claimed gain
+    (candidate-incumbent on the claimed preset/metric, see _claimed_gain)
+    is below the threshold ("below experiment threshold"); a gain exactly at
+    the threshold passes.
     """
     evidence = _evidence_problems(new_score, "candidate") + _evidence_problems(old_score, "incumbent")
     # Best-effort info even on rejection; deficit() would raise on incomplete data.
@@ -497,16 +565,18 @@ def acceptance_decision(
                 ("mission_completion_rate", MAX_COMPLETION_DROP),
             ):
                 drop = float(old_m[key]) - float(new_m[key])
-                if drop > limit:
+                if drop > limit + NUMERIC_TOLERANCE:
                     violations.append(f"{preset} {key} dropped {drop:.4f} vs incumbent (limit {limit})")
     claimed_p = claimed_m = None
     support = None
+    claimed_gain = None
     if not evidence:
         if claimed_preset is None and claimed_metric is None:
             claimed_p, claimed_m = _claimed_improvement(new_score, old_score)
         else:
             claimed_p, claimed_m = claimed_preset, claimed_metric
         support = _seed_support(new_score, old_score, claimed_p, claimed_m)
+        claimed_gain = _claimed_gain(new_score, old_score, claimed_p, claimed_m)
     newly_cleared = sorted(set(beating) - set(incumbent_beating))
     worst_new = max(deficits.values()) if deficits and all(v is not None for v in deficits.values()) else None
     worst_old = (
@@ -528,15 +598,29 @@ def acceptance_decision(
         "seed_support": support,
         "claimed_preset": claimed_p,
         "claimed_metric": claimed_m,
+        "claimed_gain": claimed_gain,
+        "min_claimed_improvement": min_claimed_improvement,
+        "tests_passed": tests_passed,
         "evidence_problems": evidence,
         "safeguard_violations": violations,
         "rank_new": list(_acceptance_rank(new_score)) if not evidence else None,
         "rank_incumbent": list(_acceptance_rank(old_score)) if not evidence else None,
     }
+    if tests_passed is False:
+        return False, "rejected: contract tests not passing", info
     if evidence:
         return False, "rejected: incomplete evidence: " + "; ".join(evidence), info
     if violations:
         return False, "rejected: safeguard(s): " + "; ".join(violations), info
+    if (
+        min_claimed_improvement is not None
+        and claimed_gain is not None
+        and claimed_gain < min_claimed_improvement
+    ):
+        return False, (
+            f"rejected: claimed improvement {claimed_gain:.6f} on {claimed_p}/{claimed_m} "
+            f"is below experiment threshold {min_claimed_improvement}"
+        ), info
     if not _acceptance_rank(new_score) > _acceptance_rank(old_score):
         return False, (
             f"rejected: rank not better than incumbent (presets beating baseline "
@@ -642,6 +726,17 @@ def resolved_training_config(config_path: Path | str | None = None) -> dict:
     return {"path": str(path), "sha256": sha256(path), "config": data}
 
 
+def _config_snapshot(config_path: Path | str) -> dict:
+    """Launch-time snapshot of the exact config bytes used for a run.
+
+    Carries path + sha256 + parsed YAML (as resolved_training_config) plus the
+    raw file text, stored in the job record at launch. _execute verifies the
+    on-disk config still hashes to this snapshot before training.
+    """
+    resolved = resolved_training_config(config_path)
+    return {**resolved, "text": Path(config_path).read_text()}
+
+
 def check_training_config(
     config_path: Path | str | None = None,
     *,
@@ -680,6 +775,8 @@ def check_training_config(
 def cmd_init(args: argparse.Namespace) -> int:
     if STATE_PATH.exists() and not args.force:
         fail("overnight/state.json already exists (use --force to reinitialise)")
+    # Tracked modifications block init; pre-existing untracked files are allowed
+    # but hashed into state["initial_untracked"] so revert never owns/deletes them.
     dirty = git("status", "--porcelain", "--untracked-files=no").stdout.strip()
     if dirty:
         fail(
@@ -714,6 +811,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         "branch": branch,
         "base_commit": base_commit,
         "guarded": guarded,
+        "initial_untracked": _untracked_hashes(),
         "baseline_file_sha": sha256(BASELINE_SUMMARY),
         "baseline": baseline,
         "best": baseline,
@@ -788,14 +886,64 @@ def _finalize(state: dict, exp_id: int, result: dict) -> None:
     write_report(state)
 
 
+def _untracked_rel_paths(*scope: str) -> list[str]:
+    args = ["ls-files", "--others", "--exclude-standard"]
+    if scope:
+        args += ["--", *scope]
+    return [line.strip() for line in git(*args).stdout.splitlines() if line.strip()]
+
+
+def _untracked_hashes(*scope: str) -> dict[str, str]:
+    """Untracked files (repo-wide, or under `scope`) mapped to sha256 of their bytes."""
+    hashes: dict[str, str] = {}
+    for rel in _untracked_rel_paths(*scope):
+        path = REPO / rel
+        if path.is_file():
+            hashes[rel] = sha256(path)
+    return hashes
+
+
+def _initial_untracked_hashes() -> dict[str, str]:
+    """Untracked filename->sha256 recorded at `init` (state.json); {} if unavailable.
+
+    Files listed here pre-date every experiment: they are never owned by an
+    experiment snapshot and revert must preserve them.
+    """
+    try:
+        data = json.loads(STATE_PATH.read_text())
+    except Exception:  # noqa: BLE001 - no state (unit tests, bare calls): own nothing extra
+        return {}
+    untracked = data.get("initial_untracked") if isinstance(data, dict) else None
+    return untracked if isinstance(untracked, dict) else {}
+
+
 def _worktree_patch_text() -> str:
+    """Tracked diff plus untracked filenames AND content hashes (sorted).
+
+    Embedding each untracked file's sha256 makes any post-snapshot edit, addition,
+    or deletion change the patch hash -- filenames alone proved nothing.
+    """
     patch = git("diff", "HEAD", "--", "src", "configs").stdout
-    untracked = git(
-        "ls-files", "--others", "--exclude-standard", "--", "src", "configs"
-    ).stdout
-    if untracked.strip():
-        patch += "\n# untracked files:\n# " + "\n# ".join(untracked.split())
+    untracked = _untracked_hashes("src", "configs")
+    if untracked:
+        patch += "\n# untracked files:\n" + "\n".join(
+            f"# untracked: {rel} sha256:{untracked[rel]}" for rel in sorted(untracked)
+        )
     return patch
+
+
+def _worktree_fingerprint() -> str:
+    """Hash of `git diff` (src/configs) + untracked file contents under src/configs.
+
+    Recorded in the job at launch and re-checked at acceptance: a mismatch means
+    the tree that was measured is not the tree that was launched.
+    """
+    diff = git("diff", "HEAD", "--", "src", "configs").stdout
+    untracked = _untracked_hashes("src", "configs")
+    h = hashlib.sha256(diff.encode())
+    for rel in sorted(untracked):
+        h.update(f"\n{rel}\0{untracked[rel]}".encode())
+    return h.hexdigest()
 
 
 def _experiment_patch_sha256(exp_id: int | None) -> str | None:
@@ -805,28 +953,120 @@ def _experiment_patch_sha256(exp_id: int | None) -> str | None:
     return sha256(path) if path.exists() else None
 
 
+def _parse_patch_untracked(patch_text: str) -> dict[str, str] | None:
+    """Untracked filename->sha256 embedded in a snapshot patch.
+
+    {} when the snapshot recorded no untracked files; None for legacy patches
+    that listed only filenames (contents unknown, nothing provably owned).
+    """
+    hashes: dict[str, str] = {}
+    saw_legacy_names = False
+    for line in patch_text.splitlines():
+        if line.startswith("# untracked: "):
+            rel, _, digest = line[len("# untracked: "):].partition(" sha256:")
+            if rel and digest:
+                hashes[rel] = digest
+        elif line.startswith("# untracked files:"):
+            saw_legacy_names = True
+    if hashes:
+        return hashes
+    return None if saw_legacy_names else {}
+
+
+def _load_experiment_snapshot(exp_id: int) -> dict | None:
+    """Recorded launch snapshot for `exp_id`: patch sha, untracked hashes, fingerprint.
+
+    Prefers the JSON sidecar written by _snapshot_patch; falls back to parsing
+    the patch file (legacy snapshots have no fingerprint and may have no
+    untracked content hashes).
+    """
+    sidecar = PATCHES_DIR / f"exp_{exp_id:03d}.untracked.json"
+    if sidecar.exists():
+        try:
+            data = json.loads(sidecar.read_text())
+            if isinstance(data, dict):
+                return {
+                    "untracked": data.get("untracked"),
+                    "fingerprint": data.get("fingerprint"),
+                    "patch_sha256": data.get("patch_sha256"),
+                }
+        except Exception:  # noqa: BLE001 - corrupt sidecar: fall through to patch parse
+            pass
+    patch_path = PATCHES_DIR / f"exp_{exp_id:03d}.patch"
+    if not patch_path.exists():
+        return None
+    return {
+        "untracked": _parse_patch_untracked(patch_path.read_text()),
+        "fingerprint": None,
+        "patch_sha256": sha256(patch_path),
+    }
+
+
 def _revert_worktree(exp_id: int | None = None) -> None:
     """Revert src/configs experiment diff -- guarded, never destructive on dirty trees.
 
-    Hard guard: if `src`/`configs` are dirty, refuse (raise RuntimeError) unless
-    the current diff exactly matches the recorded experiment snapshot patch for
-    `exp_id` (the harness-owned diff taken at launch). A bare _revert_worktree()
-    therefore refuses on any dirty tree: uncommitted work is never silently
-    destroyed by checkout/clean. Callers handling a known experiment pass its id.
+    Hard guard: refuse (raise RuntimeError) unless the current tree is exactly
+    the recorded experiment snapshot for `exp_id`: the tracked diff still hashes
+    to the snapshot patch, no new untracked file has appeared under src/configs,
+    every snapshot untracked file's content hash is unchanged, and the worktree
+    fingerprint matches. A bare _revert_worktree() therefore refuses on any
+    dirty tree. Revert never runs a blanket `git clean`: only untracked files
+    recorded in the snapshot, absent from the init-time untracked set, and still
+    hashing to their snapshot content are removed. Pre-existing untracked files
+    (recorded at init) are preserved and never owned; legacy snapshots without
+    content hashes remove no untracked files at all.
     """
     dirty = git("status", "--porcelain", "--", "src", "configs").stdout.strip()
-    if dirty:
-        expected = _experiment_patch_sha256(exp_id)
-        current = hashlib.sha256(_worktree_patch_text().encode()).hexdigest()
-        if expected is None or current != expected:
-            raise RuntimeError(
-                "refusing to revert dirty worktree (src/configs have uncommitted "
-                f"changes not matching the recorded experiment patch):\n{dirty}\n"
-                "Inspect/commit/stash those changes manually; _revert_worktree "
-                "never destroys uncommitted work."
+    snapshot = _load_experiment_snapshot(exp_id) if exp_id is not None else None
+    problems: list[str] = []
+    if snapshot is not None:
+        snap_untracked = snapshot.get("untracked")
+        if isinstance(snap_untracked, dict):
+            current_untracked = _untracked_hashes("src", "configs")
+            new_files = sorted(set(current_untracked) - set(snap_untracked))
+            if new_files:
+                problems.append(f"new untracked file(s) since snapshot: {new_files}")
+            changed = sorted(
+                rel
+                for rel, digest in snap_untracked.items()
+                if current_untracked.get(rel) != digest
             )
+            if changed:
+                problems.append(f"untracked file(s) changed/deleted since snapshot: {changed}")
+        if snapshot.get("fingerprint") and _worktree_fingerprint() != snapshot["fingerprint"]:
+            problems.append("tree fingerprint differs from launch snapshot")
+        if dirty and snapshot.get("patch_sha256"):
+            current = hashlib.sha256(_worktree_patch_text().encode()).hexdigest()
+            if current != snapshot["patch_sha256"]:
+                problems.append("tracked diff differs from recorded experiment patch")
+    if problems or (dirty and snapshot is None):
+        if not problems:
+            problems.append("uncommitted changes not matching any recorded experiment snapshot")
+        raise RuntimeError(
+            "refusing to revert dirty worktree (src/configs;\n"
+            + "\n".join(problems)
+            + f"\nstatus:\n{dirty}\n"
+            "Inspect/commit/stash those changes manually; _revert_worktree "
+            "never destroys uncommitted work."
+        )
     git("checkout", "HEAD", "--", "src", "configs")
-    git("clean", "-fdq", "--", "src", "configs")
+    snap_untracked = snapshot.get("untracked") if snapshot else None
+    if isinstance(snap_untracked, dict):
+        initial = _initial_untracked_hashes()
+        stop = {REPO / "src", REPO / "configs", REPO}
+        for rel, digest in sorted(snap_untracked.items()):
+            if rel in initial:
+                continue  # pre-existing at init: preserved, not owned by the experiment
+            path = REPO / rel
+            if path.is_file() and sha256(path) == digest:
+                path.unlink()
+                for parent in path.parents:
+                    if parent in stop:
+                        break
+                    try:
+                        parent.rmdir()
+                    except OSError:
+                        break
 
 
 def _reap_interrupted(state: dict) -> bool:
@@ -943,7 +1183,18 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 
 def _snapshot_patch(exp_id: int) -> None:
-    (PATCHES_DIR / f"exp_{exp_id:03d}.patch").write_text(_worktree_patch_text())
+    """Record the launch tree: patch text (diff + untracked hashes) and a JSON
+    sidecar with untracked filename->sha256, worktree fingerprint, patch sha."""
+    patch_path = PATCHES_DIR / f"exp_{exp_id:03d}.patch"
+    patch_path.write_text(_worktree_patch_text())
+    sidecar = {
+        "untracked": _untracked_hashes("src", "configs"),
+        "fingerprint": _worktree_fingerprint(),
+        "patch_sha256": sha256(patch_path),
+    }
+    (PATCHES_DIR / f"exp_{exp_id:03d}.untracked.json").write_text(
+        json.dumps(sidecar, indent=2, sort_keys=True)
+    )
 
 
 def _clean_env() -> dict:
@@ -967,12 +1218,17 @@ def cmd_run(args: argparse.Namespace) -> int:
         fail("guardrail violation: " + "; ".join(problems) + " -- restore change with `git checkout -- <file>`")
     if sha256(BASELINE_SUMMARY) != state.get("baseline_file_sha"):
         fail("guardrail violation: baseline summary was modified; restore it with `git checkout -- results/training_runs_summary.json`")
+    config_path = Path(getattr(args, "config", None) or TRAINING_CONFIG)
     resolved_config = None
+    config_snapshot = None
     if not args.smoke:
-        cfg_problems = check_training_config(TRAINING_CONFIG)
+        cfg_problems = check_training_config(config_path)
         if cfg_problems:
             fail("invalid training config: " + "; ".join(cfg_problems))
-        resolved_config = resolved_training_config(TRAINING_CONFIG)
+        config_snapshot = _config_snapshot(config_path)
+        resolved_config = {
+            key: config_snapshot[key] for key in ("path", "sha256", "config")
+        }
 
     exp_id = state.get("experiments", 0) + 1
     if any(p.exists() for p in (RUNS_DIR / f"exp_{exp_id:03d}", PATCHES_DIR / f"exp_{exp_id:03d}.patch")):
@@ -999,6 +1255,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     command = [sys.executable, str(REPO / "scripts" / "overnight.py"), "_execute", str(exp_id)]
     if args.smoke:
         command += ["--smoke"]
+    else:
+        command += ["--config", str(config_path)]
     if shutil.which("systemd-inhibit") and not args.no_inhibit:
         command = [
             "systemd-inhibit",
@@ -1024,7 +1282,10 @@ def cmd_run(args: argparse.Namespace) -> int:
         "kind": "smoke" if args.smoke else "full",
         "started_at": iso(now()),
         "log": str(log_path),
+        "config_path": str(config_path),
         "resolved_training_config": resolved_config,
+        "config_snapshot": config_snapshot,
+        "launch_fingerprint": _worktree_fingerprint(),
     }
     state["job"] = job
     save_state(state)
@@ -1093,10 +1354,30 @@ def cmd_execute(args: argparse.Namespace) -> int:
         problems = check_guarded(state)
         if problems:
             raise RuntimeError("guardrail violation: " + "; ".join(problems))
-        cfg_problems = check_training_config(TRAINING_CONFIG)
+        job_config_path = Path(
+            getattr(args, "config", None) or job.get("config_path") or TRAINING_CONFIG
+        )
+        cfg_problems = check_training_config(job_config_path)
         if cfg_problems:
             raise RuntimeError("invalid training config: " + "; ".join(cfg_problems))
-        result["resolved_training_config"] = resolved_training_config(TRAINING_CONFIG)
+        # The config actually trained with must be the launch snapshot, byte for byte.
+        recorded_snapshot = job.get("config_snapshot") or {}
+        recorded_resolved = job.get("resolved_training_config") or {}
+        expected_config_sha = recorded_snapshot.get("sha256") or recorded_resolved.get("sha256")
+        if expected_config_sha:
+            recorded_text = recorded_snapshot.get("text")
+            if recorded_text is not None and (
+                hashlib.sha256(recorded_text.encode()).hexdigest() != expected_config_sha
+            ):
+                raise RuntimeError("recorded config snapshot text does not match its sha256")
+            on_disk_sha = sha256(job_config_path) if job_config_path.exists() else None
+            if on_disk_sha != expected_config_sha:
+                raise RuntimeError(
+                    "training config differs from launch snapshot "
+                    f"({job_config_path} sha256={on_disk_sha}, recorded {expected_config_sha})"
+                )
+        result["resolved_training_config"] = resolved_training_config(job_config_path)
+        result["config_snapshot"] = job.get("config_snapshot")
         results = []
         total = len(PRESETS) * len(SEEDS)
         index = 0
@@ -1109,7 +1390,7 @@ def cmd_execute(args: argparse.Namespace) -> int:
                     sys.executable,
                     str(REPO / "scripts" / "train.py"),
                     "--config",
-                    str(TRAINING_CONFIG),
+                    str(job_config_path),
                     "--preset",
                     preset,
                     "--seed",
@@ -1130,6 +1411,19 @@ def cmd_execute(args: argparse.Namespace) -> int:
         current_state = load_state()
         baseline_before = current_state["best"]
         improved, accept_reason, accept_info = acceptance_decision(score, baseline_before)
+        launch_fingerprint = job.get("launch_fingerprint")
+        current_fingerprint = _worktree_fingerprint()
+        fingerprint_problem = None
+        if launch_fingerprint and current_fingerprint != launch_fingerprint:
+            fingerprint_problem = "tree differs from launch snapshot"
+            improved = False
+            accept_reason = (
+                "rejected: tree differs from launch snapshot "
+                f"(worktree fingerprint {current_fingerprint[:12]} != launch "
+                f"{str(launch_fingerprint)[:12]})"
+            )
+        result["launch_fingerprint"] = launch_fingerprint
+        result["worktree_fingerprint"] = current_fingerprint
         result["new_score"] = score
         result["previous_score"] = baseline_before
         result["acceptance"] = accept_info
@@ -1157,7 +1451,15 @@ def cmd_execute(args: argparse.Namespace) -> int:
         else:
             result["status"] = "rejected"
             result["reason"] = accept_reason
-            _revert_worktree(exp_id)
+            if fingerprint_problem:
+                # Tree no longer matches the launch snapshot: refuse acceptance
+                # and leave the tree untouched for manual resolution.
+                try:
+                    _revert_worktree(exp_id)
+                except RuntimeError:
+                    pass
+            else:
+                _revert_worktree(exp_id)
         (exp_dir / "result.json").write_text(json.dumps(result, indent=2, sort_keys=True))
         _finalize(load_state(), exp_id, result)
         return 0
@@ -1324,12 +1626,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_run = sub.add_parser("run")
     p_run.add_argument("--label", required=True)
+    p_run.add_argument(
+        "--config",
+        default=None,
+        help="explicit training config (default: configs/training_default.yaml); "
+        "its bytes are snapshotted at launch and verified at execute/acceptance",
+    )
     p_run.add_argument("--smoke", action="store_true")
     p_run.add_argument("--no-inhibit", action="store_true")
     p_run.set_defaults(func=cmd_run)
 
     p_exec = sub.add_parser("_execute")
     p_exec.add_argument("exp_id", type=int)
+    p_exec.add_argument("--config", default=None, help="training config recorded at launch")
     p_exec.add_argument("--smoke", action="store_true")
     p_exec.set_defaults(func=cmd_execute)
 

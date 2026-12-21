@@ -31,7 +31,7 @@ EFF = "mission_efficiency"
 COLL = "collision_frequency"
 
 
-def cell(det, cov, excluded, eff=10.0, coll=100.0, episode=30):
+def cell(det, cov, excluded, eff=10.0, coll=100.0, episode=30, steps=300000):
     return {
         "det": det,
         "cov": cov,
@@ -39,6 +39,7 @@ def cell(det, cov, excluded, eff=10.0, coll=100.0, episode=30):
         "eff": eff,
         "coll": coll,
         "episode": episode,
+        "steps": steps,
     }
 
 
@@ -82,7 +83,22 @@ def _write_log(run_dir, preset, seed, run):
         "format": "aeromarl-training",
         "preset": preset,
         "seed": seed,
-        "config": {"preset": preset, "seed": seed, "validation_scenario_count": 30},
+        "environment_steps": run.get("steps", 300000),
+        "total_environment_steps": run.get("steps", 300000),
+        "validation_seeds": list(range(5000, 5030)),
+        "config": {
+            "preset": preset,
+            "seed": seed,
+            "validation_scenario_count": 30,
+            "total_environment_steps": run.get("steps", 300000),
+            "learning_rate": 0.0006,
+            "actor_architecture": "legacy",
+            "critic_architecture": "legacy",
+            "normalize_advantages": False,
+            "separate_grad_clipping": False,
+            "gae_lambda": 0.95,
+            "clip_range": 0.2,
+        },
         "best_validation": {
             "validation": 12,
             "environment_steps": 220160,
@@ -562,3 +578,261 @@ def test_nan_is_not_emitted_in_json(tmp_path):
     text = json.dumps(payload, allow_nan=False)  # must not raise
     assert "NaN" not in text and "Infinity" not in text
     assert math.isfinite(payload["total_deficit"])
+
+
+# ------------------------------------------- overnight sole source / thresholds
+
+
+def test_no_local_scoring_or_acceptance_fallback():
+    for name in (
+        "_local_acceptance_decision",
+        "_local_deficit",
+        "_local_presets_beating",
+        "_local_per_preset_deficits",
+        "_local_acceptance_rank",
+        "_local_claimed_improvement",
+        "_local_seed_support",
+        "_local_evidence_problems",
+        "_score_from_runs_local",
+        "_FALLBACK_BASELINE_TARGETS",
+    ):
+        assert not hasattr(agg, name), name
+    # Delegates are overnight's own functions.
+    assert agg.OVERNIGHT.acceptance_decision.__module__ is not None
+    import inspect
+
+    sig = inspect.signature(agg.acceptance_decision)
+    assert "min_claimed_improvement" in sig.parameters
+    assert "tests_passed" in sig.parameters
+    assert agg.PRESETS == agg.OVERNIGHT.PRESETS
+    assert agg.BASELINE_TARGETS == {p: dict(agg.OVERNIGHT.BASELINE_TARGETS[p]) for p in agg.PRESETS}
+
+
+def test_experiment_threshold_table_lookup():
+    det, cov, comp = DET, COV, COMP
+    assert agg.experiment_threshold_for("x/p1_ego", "hard_large", det) == (0.06, agg.experiment_threshold_for("x/p1_ego", "hard_large", det)[1])
+    assert agg.experiment_threshold_for("p1_ego", "hard_large", cov)[0] == 0.05
+    assert agg.experiment_threshold_for("p2_ego_directional", "hard_large", det)[0] == 0.05
+    assert agg.experiment_threshold_for("p2_ego_directional", "hard_large", comp)[0] == 0.06
+    for preset in ("hard_medium", "hard_large"):
+        assert agg.experiment_threshold_for("p3_advnorm", preset, det)[0] == 0.03
+        assert agg.experiment_threshold_for("p3_advnorm", preset, comp)[0] == 0.05
+        assert agg.experiment_threshold_for("p4_gae", preset, comp)[0] == 0.05
+        assert agg.experiment_threshold_for("p4_gae", preset, cov)[0] == 0.03
+        assert agg.experiment_threshold_for("p6_critic_summary", preset, det)[0] == 0.03
+        assert agg.experiment_threshold_for("p6_critic_summary", preset, comp)[0] == 0.05
+    # Unknown experiment / unlisted pair -> None + explanatory note.
+    thr, note = agg.experiment_threshold_for("p9_unknown", "hard_large", det)
+    assert thr is None and "no experiment threshold table" in note
+    thr, note = agg.experiment_threshold_for("p1_ego", "default", det)
+    assert thr is None and "no threshold" in note
+
+
+def _happy_new_cells():
+    return uniform(
+        {
+            "default": cell(0.75, 0.75, 10),
+            "hard_medium": cell(0.85, 0.85, 9),
+            "hard_large": cell(0.75, 0.70, 12),
+        }
+    )
+
+
+def test_unknown_experiment_threshold_none_in_payload(tmp_path):
+    incumbent = write_campaign(tmp_path / "incumbent", OLD)
+    candidate = write_campaign(tmp_path / "candidate", _happy_new_cells())
+    payload = agg.aggregate_campaign(candidate, incumbent_dir=incumbent)
+    acc = payload["acceptance"]
+    assert acc["accepted"], acc["reason"]
+    assert acc["experiment_threshold"] is None
+    assert acc["min_claimed_improvement"] is None
+    assert "no experiment threshold table" in acc["threshold_note"]
+    assert payload["experiment_threshold"] is None
+    assert payload["min_claimed_improvement"] is None
+    assert payload["threshold_note"] == acc["threshold_note"]
+
+
+def test_known_experiment_threshold_applied_and_fields_present(tmp_path):
+    incumbent = write_campaign(tmp_path / "p0_control", OLD)
+    candidate = write_campaign(tmp_path / "p3_advnorm", _happy_new_cells())
+    payload = agg.aggregate_campaign(candidate, incumbent_dir=incumbent)
+    acc = payload["acceptance"]
+    # Claimed improvement is hard_medium/mission_completion_rate (+0.10).
+    assert acc["claimed_preset"] == "hard_medium"
+    assert acc["claimed_metric"] == COMP
+    assert acc["experiment_threshold"] == 0.05
+    assert acc["min_claimed_improvement"] == 0.05
+    assert payload["experiment_threshold"] == 0.05
+    assert payload["min_claimed_improvement"] == 0.05
+    assert acc["accepted"], acc["reason"]
+
+
+def test_below_experiment_threshold_rejected(tmp_path):
+    incumbent = write_campaign(tmp_path / "p0_control", OLD)
+    # Largest gain is hard_medium completion (+1/30 ~= 0.033 < 0.05 for
+    # p3_advnorm); every other gain is smaller, yet the worst-preset
+    # deficit improves, so only the threshold gate can reject this.
+    new = uniform(
+        {
+            "default": cell(0.72, 0.72, 12),
+            "hard_medium": cell(0.82, 0.82, 11),
+            "hard_large": cell(0.72, 0.67, 15),
+        }
+    )
+    candidate = write_campaign(tmp_path / "p3_advnorm", new)
+    acc = agg.aggregate_campaign(candidate, incumbent_dir=incumbent)["acceptance"]
+    assert not acc["accepted"]
+    assert "below experiment threshold" in acc["reason"]
+    assert acc["claimed_preset"] == "hard_medium"
+    assert acc["claimed_metric"] == COMP
+    assert acc["min_claimed_improvement"] == 0.05
+    assert acc["claimed_gain"] == pytest.approx(1 / 30)
+
+
+def test_tests_passed_false_rejected_and_cli_flag(tmp_path, capsys):
+    incumbent = write_campaign(tmp_path / "incumbent", OLD)
+    candidate = write_campaign(tmp_path / "candidate", _happy_new_cells())
+    acc = agg.aggregate_campaign(candidate, incumbent_dir=incumbent, tests_passed=False)["acceptance"]
+    assert not acc["accepted"]
+    assert "contract tests not passing" in acc["reason"]
+    assert acc["tests_passed"] is False
+
+    rc = agg.main([str(candidate), "--incumbent-dir", str(incumbent), "--no-tests-passed", "--no-table"])
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["acceptance"]["accepted"] is False
+    assert payload["tests_passed"] is False
+
+    rc = agg.main([str(candidate), "--incumbent-dir", str(incumbent), "--tests-passed", "--no-table"])
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["acceptance"]["accepted"] is True
+    assert payload["tests_passed"] is True
+
+
+def test_claimed_override_selects_threshold(tmp_path):
+    incumbent = write_campaign(tmp_path / "p0_control", OLD)
+    cells = _happy_new_cells()
+    cells = {p: [dict(c) for c in cells[p]] for p in PRESETS}
+    cells["hard_large"] = [cell(0.78, 0.70, 12) for _ in SEEDS]
+    candidate = write_campaign(tmp_path / "p1_ego", cells)
+    # Explicit claim hard_large/detection: gain = 0.78-0.70 = 0.08 >= the
+    # p1_ego threshold (0.06) for that pair.
+    payload = agg.aggregate_campaign(
+        candidate,
+        incumbent_dir=incumbent,
+        claimed_preset="hard_large",
+        claimed_metric=DET,
+    )
+    acc = payload["acceptance"]
+    assert acc["claimed_preset"] == "hard_large"
+    assert acc["experiment_threshold"] == 0.06
+    assert acc["accepted"], acc["reason"]
+
+
+# ------------------------------------------------ matched-budget provenance
+
+
+def test_short_run_completed_steps_rejected(tmp_path):
+    root = write_campaign(tmp_path / "exp", OLD)
+
+    def shorten(log):
+        log["environment_steps"] = 1000
+        log["total_environment_steps"] = 1000
+
+    mutate_best(root, "default", 0, shorten)
+    with pytest.raises(ValueError, match=r"completed environment_steps must equal 300000"):
+        agg.aggregate_campaign(root)
+
+
+def test_missing_completed_steps_provenance_rejected(tmp_path):
+    root = write_campaign(tmp_path / "exp", OLD)
+
+    def drop(log):
+        log.pop("environment_steps")
+        log.pop("total_environment_steps")
+
+    mutate_best(root, "hard_medium", 1, drop)
+    with pytest.raises(ValueError, match="missing completed-steps provenance"):
+        agg.aggregate_campaign(root)
+
+
+def test_missing_validation_seeds_provenance_rejected(tmp_path):
+    root = write_campaign(tmp_path / "exp", OLD)
+
+    def drop(log):
+        log.pop("validation_seeds")
+        log["best_validation"].pop("seeds")
+
+    mutate_best(root, "hard_large", 2, drop)
+    with pytest.raises(ValueError, match="missing validation-seeds provenance"):
+        agg.aggregate_campaign(root)
+
+
+def test_wrong_validation_seeds_rejected(tmp_path):
+    root = write_campaign(tmp_path / "exp", OLD)
+
+    def wrong(log):
+        log["validation_seeds"] = list(range(6000, 6030))
+
+    mutate_best(root, "default", 2, wrong)
+    with pytest.raises(ValueError, match="validation seeds must be"):
+        agg.aggregate_campaign(root)
+
+
+def test_expected_steps_override(tmp_path):
+    cells = uniform(
+        {
+            "default": cell(0.70, 0.70, 12, steps=1000),
+            "hard_medium": cell(0.80, 0.80, 12, steps=1000),
+            "hard_large": cell(0.70, 0.65, 15, steps=1000),
+        }
+    )
+    root = write_campaign(tmp_path / "exp", cells)
+    with pytest.raises(ValueError, match=r"must equal 300000"):
+        agg.aggregate_campaign(root)
+    payload = agg.aggregate_campaign(root, expected_steps=1000)
+    assert payload["expected_steps"] == 1000
+    assert payload["per_preset"]["default"]["per_seed"]["0"]["completed_environment_steps"] == 1000
+
+
+def _write_yaml(path, **overrides):
+    values = {
+        "total_environment_steps": 300000,
+        "learning_rate": 0.0006,
+        "actor_architecture": "legacy",
+        "critic_architecture": "legacy",
+        "normalize_advantages": False,
+        "separate_grad_clipping": False,
+        "gae_lambda": 0.95,
+        "clip_range": 0.2,
+    }
+    values.update(overrides)
+    lines = [f"{k}: {str(v).lower() if isinstance(v, bool) else v}" for k, v in values.items()]
+    path.write_text("\n".join(lines) + "\n")
+    return path
+
+
+def test_config_match_and_mismatch(tmp_path):
+    root = write_campaign(tmp_path / "exp", OLD)
+    good = _write_yaml(tmp_path / "good.yaml")
+    payload = agg.aggregate_campaign(root, config_path=good)
+    assert payload["config_path"] == str(good)
+
+    bad = _write_yaml(tmp_path / "bad.yaml", learning_rate=0.0003)
+    with pytest.raises(ValueError, match=r"training config mismatch.*learning_rate"):
+        agg.aggregate_campaign(root, config_path=bad)
+
+
+def test_cli_provenance_and_config_exit_nonzero(tmp_path, capsys):
+    root = write_campaign(tmp_path / "exp", OLD)
+    bad = _write_yaml(tmp_path / "bad.yaml", actor_architecture="ego")
+    rc = agg.main([str(root), "--config", str(bad)])
+    assert rc == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "training config mismatch" in captured.err
+
+    rc = agg.main([str(root), "--expected-steps", "12345"])
+    assert rc == 2
+    assert "completed environment_steps must equal 12345" in capsys.readouterr().err

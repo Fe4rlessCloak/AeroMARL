@@ -41,6 +41,14 @@ def make_episode(
     one ``(row, col)`` per drone); ``coverages[i]`` is coverage after step i+1.
     """
     assert len(positions) == len(actions_list) + 1 == len(coverages) + 1
+    # Canonical summary fields required by aeromarl.metrics
+    # .compute_episode_metrics (total_open_cells=100 makes covered counts
+    # equal coverage * 100, consistent with the per-step info coverage).
+    total_open_cells = 100
+
+    def _covered(coverage):
+        return int(round(coverage * total_open_cells))
+
     transitions = []
     for index, actions in enumerate(actions_list):
         transitions.append(
@@ -52,6 +60,9 @@ def make_episode(
                 done=index == len(actions_list) - 1,
                 info={
                     "coverage": coverages[index],
+                    "covered_open_cells": _covered(coverages[index]),
+                    "total_open_cells": total_open_cells,
+                    "open_cell_observations": max(_covered(coverages[index]), 1),
                     "step_limit": step_budget,
                     "steps": index + 1,
                     "total_survivors": total_survivors,
@@ -65,6 +76,9 @@ def make_episode(
         if transitions
         else {
             "coverage": initial_coverage,
+            "covered_open_cells": _covered(initial_coverage),
+            "total_open_cells": total_open_cells,
+            "open_cell_observations": max(_covered(initial_coverage), 1),
             "step_limit": step_budget,
             "steps": 0,
             "total_survivors": total_survivors,
@@ -80,6 +94,9 @@ def make_episode(
         initial_observations=[{"position": p} for p in positions[0]],
         initial_info={
             "coverage": initial_coverage,
+            "covered_open_cells": int(round(initial_coverage * 100)),
+            "total_open_cells": 100,
+            "open_cell_observations": 0,
             "step_limit": step_budget,
             "total_survivors": total_survivors,
             "found_count": 0,
@@ -127,9 +144,13 @@ def test_stay_blocked_conflict_and_occupancy_distinction(diag):
     assert result["blocked_move_attempt_count"] == 3
     assert result["blocked_move_attempt_fraction"] == pytest.approx(3 / 6)
     assert result["blocked_move_attempt_rate_among_non_stay"] == pytest.approx(3 / 5)
-    assert result["stationary_drone_steps"] == 3
-    assert result["stationary_steps_any_drone"] == 2
-    assert result["two_consecutive_stationary_drone_steps"] == 0
+    # Stationary counts unchanged positions regardless of action: the 3
+    # blocked moves plus drone 1's "stay" in step 2.
+    assert result["stationary_drone_steps"] == 4
+    assert result["stationary_fraction"] == pytest.approx(4 / 6)
+    assert result["stationary_steps_any_drone"] == 3
+    # Drone 1 is stationary in steps 1 and 2 (stay included).
+    assert result["two_consecutive_stationary_drone_steps"] == 1
     assert result["same_target_conflict_events"] == 1
     assert result["same_target_conflict_steps"] == 1
     assert result["same_target_conflict_drone_steps"] == 2
@@ -182,6 +203,8 @@ def test_actual_two_step_reversals_and_consecutive_stationary(diag):
     assert result["two_step_reversal_eligible_windows"] == 3
     assert result["two_step_reversal_fraction"] == pytest.approx(1 / 3)
     assert result["blocked_move_attempt_count"] == 2
+    assert result["stationary_drone_steps"] == 2
+    assert result["stationary_fraction"] == pytest.approx(2 / 4)
     assert result["two_consecutive_stationary_drone_steps"] == 1
     # A reversal requires actual movement both steps; the blocked "down"
     # after a blocked "up" adds no further reversal above.
@@ -225,8 +248,11 @@ def test_all_stay_episode_zero_survivors_found(diag):
     result = diag["diagnose_episode"](episode)
     assert result["stay_fraction"] == 1.0
     assert result["blocked_move_attempt_count"] == 0
-    assert result["stationary_drone_steps"] == 0
-    assert result["two_consecutive_stationary_drone_steps"] == 0
+    # Stays are stationary positions even though nothing was blocked.
+    assert result["stationary_drone_steps"] == 4
+    assert result["stationary_fraction"] == 1.0
+    assert result["stationary_steps_any_drone"] == 2
+    assert result["two_consecutive_stationary_drone_steps"] == 2
     assert result["two_step_reversal_count"] == 0
     assert result["final_20_no_coverage_growth_fraction"] == 1.0
     assert result["remaining_survivors"] == 3
@@ -355,6 +381,149 @@ def test_run_validation_diagnostics_with_injected_stay_policy(diag):
     assert per_seed["steps"] == 200  # default preset step budget
     assert per_seed["stay_fraction"] == 1.0
     assert per_seed["blocked_move_attempt_count"] == 0
+    assert per_seed["stationary_fraction"] == 1.0
+
+
+def test_blocked_move_is_both_blocked_and_stationary(diag):
+    episode = make_episode(
+        positions=[[(0, 0)], [(0, 0)]],
+        actions_list=[["right"]],
+        coverages=[0.1],
+        step_budget=4,
+    )
+    result = diag["diagnose_episode"](episode)
+    assert result["blocked_move_attempt_count"] == 1
+    assert result["blocked_move_attempt_rate_among_non_stay"] == pytest.approx(1.0)
+    assert result["stationary_drone_steps"] == 1
+    assert result["stationary_fraction"] == 1.0
+    assert result["stationary_steps_any_drone"] == 1
+
+
+def test_successful_move_is_neither_blocked_nor_stationary(diag):
+    episode = make_episode(
+        positions=[[(0, 0)], [(0, 1)]],
+        actions_list=[["right"]],
+        coverages=[0.1],
+        step_budget=4,
+    )
+    result = diag["diagnose_episode"](episode)
+    assert result["blocked_move_attempt_count"] == 0
+    assert result["stationary_drone_steps"] == 0
+    assert result["stationary_fraction"] == 0.0
+    assert result["stationary_steps_any_drone"] == 0
+    assert result["two_consecutive_stationary_drone_steps"] == 0
+
+
+def test_shared_destination_targeting_occupied_cell(diag):
+    # Drones 0 and 1 both intend (0, 1), which drone 2 occupies at step
+    # start and stays on: a shared intended destination (legacy
+    # same_target_conflict_* fields), even though it is also an occupancy
+    # block for both movers.
+    episode = make_episode(
+        positions=[
+            [(0, 0), (0, 2), (0, 1)],
+            [(0, 0), (0, 2), (0, 1)],
+        ],
+        actions_list=[["right", "left", "stay"]],
+        coverages=[0.1],
+        step_budget=4,
+    )
+    result = diag["diagnose_episode"](episode)
+    assert result["same_target_conflict_events"] == 1
+    assert result["same_target_conflict_steps"] == 1
+    assert result["same_target_conflict_drone_steps"] == 2
+    assert result["same_target_conflict_blocked_drone_steps"] == 2
+    assert result["same_target_conflict_successful_drone_steps"] == 0
+    assert result["blocked_move_attempt_count"] == 2
+    # The staying third drone is stationary but not blocked/shared.
+    assert result["stationary_drone_steps"] == 3
+
+
+def test_canonical_metrics_supply_completion_coverage_and_collisions(diag):
+    episode = conflict_episode()
+    episode.summary["covered_open_cells"] = 45
+    episode.summary["collisions"] = 7
+    episode.summary["found_count"] = 2
+    result = diag["diagnose_episode"](episode)
+    # Derived via aeromarl.metrics.compute_episode_metrics(summary).
+    assert result["final_coverage"] == pytest.approx(0.45)
+    assert result["collisions"] == 7
+    assert result["completed"] is True
+    assert result["excluded"] is False
+    assert result["found_survivors"] == 2
+    assert result["remaining_survivors"] == 0
+    # Coverage checkpoints remain derived from the per-step info series.
+    assert result["coverage_at_budget_percent"]["75%"] == pytest.approx(0.3)
+
+
+def test_missing_survivor_data_on_canonical_result_raises(diag):
+    episode = make_episode(
+        positions=[[(0, 0)], [(0, 1)]],
+        actions_list=[["right"]],
+        coverages=[0.1],
+        step_budget=4,
+    )
+    episode.summary.pop("total_survivors")
+    episode.summary.pop("found_count")
+    with pytest.raises(ValueError, match="missing required metrics field"):
+        diag["diagnose_episode"](episode)
+
+
+def test_missing_survivor_data_on_noncanonical_episode_raises(diag):
+    from types import SimpleNamespace
+
+    episode = make_episode(
+        positions=[[(0, 0)], [(0, 1)]],
+        actions_list=[["right"]],
+        coverages=[0.1],
+        step_budget=4,
+    )
+    fake = SimpleNamespace(
+        seed=episode.seed,
+        initial_observations=episode.initial_observations,
+        initial_info={},
+        transitions=episode.transitions,
+        final_info={},
+        summary={},
+    )
+    with pytest.raises(ValueError, match="survivor data is missing"):
+        diag["diagnose_episode"](fake)
+
+
+def test_run_validation_diagnostics_refuses_non_validation_split(diag):
+    with pytest.raises(ValueError, match="split='validation'"):
+        diag["run_validation_diagnostics"](
+            preset="default",
+            split="test",
+            seeds=(10000,),
+            policy=lambda observations: ["stay"] * len(observations),
+        )
+
+
+def test_run_validation_diagnostics_refuses_non_validation_seeds(diag):
+    with pytest.raises(ValueError, match="outside the 'validation' split"):
+        diag["run_validation_diagnostics"](
+            preset="default",
+            seeds=(10000,),
+            policy=lambda observations: ["stay"] * len(observations),
+        )
+    with pytest.raises(ValueError, match="outside the 'validation' split"):
+        diag["run_validation_diagnostics"](
+            preset="default",
+            seeds=(5000, 10000),
+            policy=lambda observations: ["stay"] * len(observations),
+        )
+
+
+def test_run_validation_diagnostics_validation_seed_subset_works(diag):
+    payload = diag["run_validation_diagnostics"](
+        preset="default",
+        seeds=(5000, 5001),
+        policy=lambda observations: ["stay"] * len(observations),
+    )
+    assert payload["split"] == "validation"
+    assert payload["seeds"] == [5000, 5001]
+    assert payload["episode_count"] == 2
 
 
 def test_parser_defaults(diag):
