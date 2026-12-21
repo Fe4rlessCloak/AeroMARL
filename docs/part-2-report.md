@@ -1,8 +1,8 @@
-# AeroMARL Part 2 report: MAPPO-style learned cooperative policy
+# AeroMARL: cooperative drone search-and-rescue — simulator, Baseline explorer, and MAPPO learned policy
 
 ## Executive summary
 
-Part 2 adds a learned cooperative search policy to AeroMARL: a parameter-sharing feedforward CNN actor trained with PPO and a centralized critic on the unchanged Part 1 simulator. One policy is trained per evaluation preset (`default`, `hard_medium`, `hard_large`) with three independent training seeds each (nine 300,000-environment-step runs on an NVIDIA GeForce RTX 4060 Ti 16 GB). Checkpoints are selected using only 30 validation scenarios (seeds 5000–5029), then the baseline explorer and all nine selected checkpoints are evaluated greedily on the same 100 test scenarios per preset (seeds 10000–10099). Those test scenarios were never used for training, tuning, or checkpoint selection; they were previously evaluated historically for earlier policies, and that historical use is disclosed here and wherever held-out figures appear below. They should not be described as pristine or never-before-seen.
+Part 1 built the AeroMARL simulator and its hand-written Baseline explorer — the seeded world, the movement and sensing rules, and the five proposal measurements described in the Part 1 chapter below. Part 2, whose results this report presents, adds a learned cooperative search policy to that unchanged simulator: a parameter-sharing feedforward CNN actor trained with PPO and a centralized critic on the unchanged Part 1 simulator. One policy is trained per evaluation preset (`default`, `hard_medium`, `hard_large`) with three independent training seeds each (nine 300,000-environment-step runs on an NVIDIA GeForce RTX 4060 Ti 16 GB). Checkpoints are selected using only 30 validation scenarios (seeds 5000–5029), then the baseline explorer and all nine selected checkpoints are evaluated greedily on the same 100 test scenarios per preset (seeds 10000–10099). Those test scenarios were never used for training, tuning, or checkpoint selection; they were previously evaluated historically for earlier policies, and that historical use is disclosed here and wherever held-out figures appear below. They should not be described as pristine or never-before-seen.
 
 A later contract-clean campaign (issues #22/#23, summarised in §3.3) then tried seven variants under the same rules. Its accepted candidate, **P1 ego** — which adds a 15×15 egocentric crop (a small square cut from the drone's own private memory, centred on the drone) to the actor — improved validation substantially, most clearly on `hard_large` (survivor detection 33.9% → 54.4%, coverage 41.6% → 57.8%, completion 0% → 8.9% against the P0 control). P1 is reported in this report as a labelled candidate, shown second in §5.5: it is **not the documented default** policy and has not been silently promoted to replace it. The legacy documented-default policy and its final-evaluation tables remain the **HEADLINE** held-out results in §5.
 
@@ -16,6 +16,100 @@ The main findings from the recorded held-out test evaluation are:
 - **Training signals improve while held-out performance remains limited.** Rollout rewards and returns rise and the PPO-update entropy bonus falls, but validation curves are noisy, several checkpoints were selected on earlier spikes, and the learned policy remains behind the hand-written frontier explorer on the hard presets.
 
 The rest of this report documents the method, protocol, evidence, learning curves, full comparison tables, success/failure analysis, and limitations. Exact reproduction commands are in [`README.md`](../README.md); benchmark and per-run details are in [`docs/part-2-training-runs.md`](part-2-training-runs.md); the full evaluation protocol and generated tables are in [`docs/part-2-evaluation.md`](part-2-evaluation.md). Generated result artifacts remain under the git-ignored `results/` directory.
+
+## Part 1 — The world, the Baseline explorer, and the measurements
+
+This chapter explains the foundation that everything else in this report stands on. Part 1 built a small simulated rescue world: a grid map with walls, a team of drones searching for hidden survivors, rules for how the drones see and remember, a hand-written search program (the **Baseline explorer**) that flies the drones without any learning, and five measurements for judging how well a search went. Part 2 then trained a learned policy inside exactly this world and changed none of its rules. Readers who only need the learning results can go straight to §1; readers who need to know what the drones could see, how the baseline planned its routes, or what the five numbers mean should read on. Plain words come first in each subsection, with the formal term glossed once where it first appears.
+
+### The seeded map: walls, open cells, and one connected world
+
+The world is a square grid of cells. Each cell is either **open** (free to fly over and to stand on) or a **wall** (blocked; a drone can never enter it). With the defaults in `configs/default.yaml` the map is 16×16 cells and walls cover about 15% of it (`wall_density` 0.15). Walls are placed as small random rectangular blocks, 1–3 cells wide and 1–3 cells tall, until the target wall count is reached.
+
+Two guarantees make the map fair and reproducible. First, the map is **connected**: after walls are placed, the generator checks (by flood fill — spreading to neighbouring open cells until no new cell is reached) that every open cell can reach every other open cell moving up, down, left or right. If any open cell is cut off, the whole wall layout is discarded and regenerated. So no survivor or corner of the map is ever sealed away from the drones. Second, everything is driven by a single **seed** (a number that fixes all the randomness): the same seed always produces the same map, the same drone starting cells, and the same survivor cells. That is what lets two different policies be compared on identical missions, and what makes any single mission replayable. Drone starts are distinct open cells; survivors sit on distinct open cells outside every drone's starting view, so no mission is won before it begins. The map-building code is `src/aeromarl/env.py`; the settings live in `src/aeromarl/config.py` and `configs/default.yaml`.
+
+### Drones and the five moves: moving together, and what counts as a collision
+
+By default there are **3 drones**. On every step — think of one step as one heartbeat of the simulation — each drone picks exactly one of five moves: up, down, left, or right by one cell, or **stay** (the formal action set). All drones move at the same time, based on the positions at the start of that step; nobody moves first and then reacts. Staying put is always allowed and never counts against a drone.
+
+A move can be **blocked**, and a blocked move is cancelled — the drone stays where it was — and counts as one **collision** for that drone (the formal rule: no two drones ever share a cell). A move is blocked when any of these holds:
+
+- the target cell is outside the map (**out-of-map**) or is a wall;
+- the target cell is occupied by another drone at the start of the step — even if that drone is itself about to move away;
+- two or more drones pick the **same target** cell in the same step (a same-target conflict): all of them stay put and each counts one collision.
+
+So collisions are not crashes in a physical sense; they are wasted moves, and the reward (below) charges −0.5 for each one. Because moves are simultaneous and the occupied-cell rule looks at the start of the step, two drones next to each other also cannot swap places or follow each other through a cell in one step.
+
+### Seeing and remembering: the 7×7 window and each drone's private notebook
+
+Each drone senses a small square neighbourhood around itself: with the default sensor radius of 3, a **7×7 window** (49 cells) centred on the drone, clipped where it would fall off the map edge. Inside its window a drone sees which cells are open or wall, any unfound survivor, and any other drone. Walls do **not** block this sensing — it is a simple proximity scanner that looks straight through walls; walls only block movement. If a survivor is inside any drone's window after a move, that survivor is **found**: counted once for the whole team and no longer shown as unfound.
+
+Seeing is not the same as remembering, and here the two come apart in an important way. Each drone keeps its **private memory** — in plain words, its own notebook — recording, for every cell it has ever seen, whether that cell was open or wall, plus its own position. The notebook is updated from the drone's own sensor window at the start and after every step, and it is **never shared**: drone A cannot see drone B's notebook, and neither drone sees the true map. The simulator itself knows the true map, but only uses it to score episodes and draw playback pictures; it is never handed to a policy. Which means every policy in this project — the hand-written explorer below, and the learned policy in Part 2 — decides from one drone's view of the world plus that drone's own past views, and nothing else. That constraint is deliberate: it is what makes this a genuine multi-agent problem, where coordination has to emerge from what each drone can know alone (the formal term is **decentralised execution**).
+
+### Survivors, covered ground, team reward, and how an episode ends
+
+By default there are **3 survivors**, each stationary on an open cell. An open cell that has been inside at least one drone's sensor window at least once is a **covered cell**; coverage is simply the share of open cells covered so far. The starting windows already cover their cells at reset, but no reward is paid at reset — rewards only start once the drones move.
+
+Every drone receives the **same team reward** each step (the formal term is a shared or team reward), built from four parts with the default weights:
+
+| Event | Reward |
+|---|---:|
+| A survivor is found (first time only) | +10.0 |
+| An open cell is covered for the first time | +0.1 |
+| Each step taken | −0.01 |
+| Each collision | −0.5 |
+
+An **episode** (one mission) ends as soon as either all survivors have been found, or the step limit is reached — 200 steps by default — whichever comes first. Finding the last survivor exactly on the final allowed step still counts as a completed mission. These weights and rules are Part 1's, and Part 2 training used them unchanged, with no extra shaping added on top (§1.4).
+
+### The Baseline explorer: walking to the nearest frontier, step by step
+
+The Baseline explorer is a hand-written program, not a learned policy — it must be beatable, which is exactly why it makes a useful yardstick. Each drone runs its own copy independently, using only its own private memory and its own current sensor window; there is no sharing between drones, and the explorer is never given the true map.
+
+The key idea is the **frontier**: an open cell that this drone has already seen, but which touches (shares an edge with) at least one cell this drone has not seen yet. In plain words, a frontier cell is the edge of the known world — a seen open square with at least one still-unseen neighbour. Mini-example: imagine a drone whose notebook shows open cells at (2, 2) and (2, 3), with (2, 4) still unseen. Then (2, 3) is a frontier cell, because it is seen and open, and its neighbour (2, 4) is unseen. Flying to (2, 3) will let the sensor reveal what lies beyond. On every step, each drone:
+
+1. **Finds its frontier cells** from its own private memory, as just defined.
+2. **Plans the shortest route** over cells it knows are open, from its current cell to any frontier cell. The route-finder is **breadth-first search (BFS)** — a systematic wave that explores outward ring by ring, so the first route it finds to a cell is guaranteed to be a shortest one. Only known-open cells are used; the drone never plans through walls or through cells it has not seen.
+3. **Picks the nearest frontier.** If several frontier cells are equally close, the tie is broken by cell position in reading order — topmost first, then leftmost (**row-major tie-breaking**) — so the behaviour is deterministic and repeatable.
+4. **Takes only the first step** of that planned route. Then it looks again: the new sensor window updates its notebook, and it re-plans from scratch. If no frontier exists, it stays. If its move is blocked by a collision, it simply stays that step and re-plans next step.
+
+So the explorer repeatedly walks to the nearest edge of what it knows, which systematically sweeps the map. It is implemented in `src/aeromarl/baseline.py`, where the same planned-route function also draws the frontier-path overlay in playback (below), so what you see drawn is exactly what the explorer planned.
+
+For reference, the baseline's recorded figures — reused unchanged in §§3.3 and 5 of this report — are: on the 30 validation scenarios per preset, detection / coverage / completion of 78.9% / 80.1% / 70.0% on `default`, 90.7% / 88.4% / 73.3% on `hard_medium`, and 78.9% / 75.9% / 60.0% on `hard_large`; and on the 100 held-out test scenarios per preset, the Baseline explorer rows of §5 (detection 0.797 on `default`, 0.772 on `hard_medium`, 0.792 on `hard_large`). Those are the numbers Part 2's learned policies are measured against in §5.
+
+### The five measurements, in plain words
+
+Every episode is scored with the same five measurements (`src/aeromarl/metrics.py`), then summarised across episodes as a mean with its spread (standard deviation), so a single lucky mission cannot masquerade as typical performance. Each one answers a different question:
+
+| Measurement | Plain meaning | Formula | One-line example (illustrative) |
+|---|---|---|---|
+| Survivor detection rate | What share of the survivors did the team find? Higher is better. | found survivors ÷ total survivors | Finding 2 of 3 survivors gives 2/3 ≈ 0.667 |
+| Exploration coverage | What share of the open map did the sensors ever cover? Higher is better. | covered open cells ÷ all open cells | Covering half the open cells gives 0.5 |
+| Mission efficiency | How many steps did a *completed* mission take? Lower is better. | steps until all survivors found, completed episodes only | Finishing at step 40 contributes 40 |
+| Redundant exploration | What share of all sensor looks repeated already-covered ground? Lower is better. | 1 − covered open cells ÷ total open-cell observations | 178 covered cells from 200 looks gives 1 − 178/200 = 0.11 |
+| Collision frequency | How many collisions happened per episode? Lower is better. | total collisions in the episode | 7 collisions in one episode gives 7.0 for that episode |
+
+Two reading rules matter. First, **mission efficiency counts only completed missions**: an episode that ends at the step limit with survivors still unfound is **excluded** from the efficiency average, and the count of excluded episodes is always reported alongside it. (An episode that finds its last survivor exactly on the step limit *is* completed and included.) Without that rule, a policy that rarely finishes could look "efficient" on the few missions it flukes. Second, redundant exploration counts every open-cell look across all drones and all moments, so standing still, retracing corridors, or several drones staring at the same new ground all push it up, while walls never count as looks at all. All five formulas are Part 1's and were reused unchanged for the Part 2 comparisons in §5.
+
+### Running an episode and watching it: the runner, the GIF, and the one-command demo
+
+An **episode runner** (`src/aeromarl/runner.py`) is the component that actually plays a mission: it resets the world with a seed, repeatedly asks the chosen policy for one action per drone, applies the simultaneous step, and records every transition — observations, actions, rewards, and summaries — into a single recorded episode. Metrics and playback are both computed from that recording afterwards, and they never need to re-run the world.
+
+Playback renders a recording as an animated **GIF** (`src/aeromarl/render.py`) with no interactive window needed: walls, open cells, covered-cell highlights, each drone in its own colour with a short trail, unfound survivors faint for the viewer, found survivors clearly marked, a legend, and a step counter. On top of that, each frame draws the **frontier-path overlay**: every drone's currently planned route to its nearest frontier, recalculated from that frame's recorded observations using the same BFS and tie-breaking as the explorer itself, shown as a dashed line in the drone's colour ending in a target marker. The overlay is the quickest way to see the explorer's strategy — watch the dashed routes aim at the edge of each drone's known world, and re-aim after every step.
+
+The whole Part 1 loop runs from one command, from the repository root:
+
+```bash
+uv run python scripts/run_demo.py
+```
+
+This runs one seeded baseline episode with the `configs/default.yaml` defaults (seed 0 when no seed is configured), prints the five measurements, and writes a playback GIF plus a matching metrics JSON under `results/`. Generated files under `results/` are git-ignored, so the demo is described here by its command and outputs rather than by citing any generated file as a repository artifact. Any setting can be overridden for one run, for example `uv run python scripts/run_demo.py --seed 7 --size 20 --steps 150`; §8 of this report and the README give the full reproduction commands.
+
+### Settings, tooling, and tests: why these results can be trusted to repeat
+
+None of the numbers above depend on settings hidden in code. Every tunable lives in `configs/default.yaml` — map size 16, wall density 0.15, 3 drones, 3 survivors, sensor radius 3 (the 7×7 window), step limit 200, and the four reward weights (+10.0, +0.1, −0.01, −0.5) — and any of them can be overridden for a single run from the command line (for example `--drones 4`), with the command-line value winning for that run only. A run therefore always states the exact world it flew in.
+
+Tooling is deliberately boring: the project is managed with **uv** (`uv sync` creates the environment from the locked dependency file; `uv run ...` runs anything). The test suite (`uv run pytest`) covers the Part 1 rules directly — same-seed reproducibility and map connectedness, distinct placements, sensor clipping at edges, each collision case (wall or out-of-map, occupied target, same-target conflict, and stay-never-collides), covered-once and found-once bookkeeping, episode ending, baseline legality and reproducibility, hand-checkable metric values, GIF production, and config overrides. In other words, the rules in this chapter are not just described; they are pinned down by checks that fail loudly if the world ever drifts from them. Part 2's sections below reuse this same harness, so baseline and learned policies are always scored by identical rules on identical seeds.
+
+**Bridge to Part 2.** Part 2 keeps all of this — the seeded connected map, the simultaneous movement and collision rules, the 7×7 sensing with private per-drone memory and no sharing, the survivors, covered cells, team reward, episode end, the runner, the GIF playback, and the five measurements — completely unchanged, and asks a single question on top of it: can a *learned* policy, trained by reinforcement learning to maximise the same team reward, match the hand-written Baseline explorer that plans BFS routes to the nearest frontier? The rest of this report answers that question; §1 begins with the learning method.
 
 ## 1. Method
 
