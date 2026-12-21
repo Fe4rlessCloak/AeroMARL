@@ -21,13 +21,69 @@ import torch
 from aeromarl.adapter import ActorBatch, CriticBatch
 from aeromarl.config import Config, load_config
 from aeromarl.encoding import (
+    ACTOR_SENSOR_CHANNELS,
     MAX_MAP_SIZE,
+    MAX_SENSOR_WINDOW,
     ObservationEncoder,
 )
 from aeromarl.env import CELL_UNKNOWN, DRONE_ACTIONS
-from aeromarl.networks import ActorNetwork, CriticNetwork, NetworkConfig
+from aeromarl.networks import (
+    MOVEMENT_NEIGHBOR_POSITIONS,
+    ActorNetwork,
+    CriticNetwork,
+    NetworkConfig,
+)
 
 ACTION_COUNT = len(DRONE_ACTIONS)
+
+# Actor sensor channels (see ObservationEncoder.encode_actor):
+# (wall, survivor, other_drone, valid_window_mask).
+_SENSOR_WALL_CHANNEL = 0
+_SENSOR_OTHER_DRONE_CHANNEL = 2
+_SENSOR_VALID_CHANNEL = 3
+
+
+def _legal_move_mask(sensor: torch.Tensor) -> torch.Tensor:
+    """Illegal-move mask ``(..., 5)`` from a sensor window alone.
+
+    A move is illegal when its neighbour cell in the current sensor window
+    is a visible wall, holds a visible other drone, or falls outside the
+    valid (in-map) window. Stay is never masked, and a row with no
+    observable neighbour falls back to an all-legal mask (unmasked logits).
+    """
+
+    if not isinstance(sensor, torch.Tensor):
+        raise TypeError("sensor must be a torch.Tensor")
+    if sensor.ndim < 3 or tuple(sensor.shape[-3:]) != (
+        ACTOR_SENSOR_CHANNELS,
+        MAX_SENSOR_WINDOW,
+        MAX_SENSOR_WINDOW,
+    ):
+        raise ValueError(
+            "sensor must have shape (..., 4, 7, 7) for the fixed actor "
+            "sensor encoding"
+        )
+    rows = torch.tensor(
+        [row for row, _col in MOVEMENT_NEIGHBOR_POSITIONS],
+        device=sensor.device,
+    )
+    cols = torch.tensor(
+        [col for _row, col in MOVEMENT_NEIGHBOR_POSITIONS],
+        device=sensor.device,
+    )
+    valid = sensor[..., _SENSOR_VALID_CHANNEL, rows, cols] > 0.5
+    wall = sensor[..., _SENSOR_WALL_CHANNEL, rows, cols] > 0.5
+    other_drone = sensor[..., _SENSOR_OTHER_DRONE_CHANNEL, rows, cols] > 0.5
+    illegal = (~valid) | wall | other_drone
+    # No observable neighbours: pass logits through unmasked.
+    illegal = illegal & valid.any(dim=-1, keepdim=True)
+    stay = torch.zeros(
+        *illegal.shape[:-1],
+        1,
+        dtype=torch.bool,
+        device=sensor.device,
+    )
+    return torch.cat([illegal, stay], dim=-1)
 
 
 @dataclass(frozen=True)
@@ -60,12 +116,15 @@ def _validate_logits(logits: torch.Tensor) -> torch.Tensor:
 def _entropy_from_log_probs(log_probs: torch.Tensor) -> torch.Tensor:
     # Compute entropy from log-probabilities instead of torch.special.entr on
     # probabilities: when softmax probabilities underflow to zero, entr(0)
-    # has a non-finite backward gradient. ``probs * log_probs`` with the
-    # zero-probability terms masked out stays finite in both value and gradient.
+    # has a non-finite backward gradient. Zero-probability terms contribute
+    # nothing; sanitising their log-probs to 0 *before* the product keeps
+    # both value and gradient finite even for -inf (masked) logits, where
+    # ``0 * -inf`` in the product would poison the backward pass.
     probs = log_probs.exp()
-    terms = torch.where(
-        probs > 0, probs * log_probs, torch.zeros_like(probs)
+    safe_log_probs = torch.where(
+        probs > 0, log_probs, torch.zeros_like(log_probs)
     )
+    terms = probs * safe_log_probs
     return -terms.sum(dim=-1)
 
 
@@ -307,7 +366,14 @@ class LearnedPolicy:
         return self
 
     def actor_logits(self, batch: ActorBatch) -> torch.Tensor:
-        """Compute ``(*batch, 5)`` logits from an ``ActorBatch``."""
+        """Compute raw ``(*batch, 5)`` logits from an ``ActorBatch``.
+
+        These are the unmasked actor outputs; when ``legal_move_masking``
+        is enabled, the action-selection methods below mask them (from the
+        batch's sensor window) before sampling, evaluating, or taking the
+        argmax, so raw ``actor_logits`` must not be used directly for
+        action selection on a masked policy.
+        """
 
         return self.actor(
             batch.memory.to(self.device),
@@ -315,6 +381,19 @@ class LearnedPolicy:
             batch.position.to(self.device),
             batch.step_progress.to(self.device),
         )
+
+    def _action_selection_logits(self, batch: ActorBatch) -> torch.Tensor:
+        """Raw actor logits, legal-move masked when the opt-in is enabled.
+
+        With masking disabled the raw logits are returned unchanged (the
+        identical tensor), keeping unmasked behaviour bit-identical.
+        """
+
+        logits = self.actor_logits(batch)
+        if not self.legal_move_masking:
+            return logits
+        mask = _legal_move_mask(batch.sensor.to(logits.device))
+        return logits.masked_fill(mask, float("-inf"))
 
     def critic_values(self, batch: CriticBatch) -> torch.Tensor:
         """Compute ``(*batch)`` scalar values from a ``CriticBatch``."""
@@ -332,14 +411,14 @@ class LearnedPolicy:
     ) -> ActionSample:
         """Sample stochastic actions with per-drone log-probs and entropies."""
 
-        logits = self.actor_logits(batch)
+        logits = self._action_selection_logits(batch)
         return sample_actions(logits, generator=generator)
 
     def deterministic_action_indices(self, batch: ActorBatch) -> torch.Tensor:
         """Select deterministic greedy action indices for an ``ActorBatch``."""
 
         with torch.no_grad():
-            logits = self.actor_logits(batch)
+            logits = self._action_selection_logits(batch)
             return deterministic_actions(logits)
 
     def evaluate_actions(
@@ -347,7 +426,7 @@ class LearnedPolicy:
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Evaluate log-probs and entropies for logged action indices."""
 
-        logits = self.actor_logits(batch)
+        logits = self._action_selection_logits(batch)
         return action_log_probs_and_entropies(logits, actions)
 
     def encode_observations(
@@ -369,9 +448,7 @@ class LearnedPolicy:
         """Encode observations at an explicit ``step`` and select greedy actions."""
 
         batch = self.encode_observations(observations, step=step)
-        with torch.no_grad():
-            logits = self.actor_logits(batch)
-            indices = deterministic_actions(logits)
+        indices = self.deterministic_action_indices(batch)
         return action_names(indices)
 
     def _observations_signal_new_episode(

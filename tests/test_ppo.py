@@ -6,7 +6,11 @@ import torch
 from aeromarl.adapter import ActorBatch, CriticBatch, TrainingEnvAdapter
 from aeromarl.config import load_config
 from aeromarl.networks import NetworkConfig
-from aeromarl.policy import LearnedPolicy, action_names
+from aeromarl.policy import (
+    LearnedPolicy,
+    action_log_probs_and_entropies,
+    action_names,
+)
 from aeromarl.ppo import (
     _normalize_advantages,
     PPOConfig,
@@ -229,14 +233,16 @@ def test_ppo_config_rejects_invalid_hyperparameters(overrides):
         PPOConfig(**overrides)
 
 
-def make_small_policy(seed=0):
+def make_small_policy(
+    seed=0, *, legal_move_masking=False, sensor_radius=0, wall_density=0.0
+):
     env_config = load_config(
         overrides={
             "size": 4,
-            "wall_density": 0.0,
+            "wall_density": wall_density,
             "drones": 2,
             "survivors": 1,
-            "sensor_radius": 0,
+            "sensor_radius": sensor_radius,
             "step_limit": 3,
         }
     )
@@ -252,6 +258,7 @@ def make_small_policy(seed=0):
         env_config=env_config,
         network_config=network_config,
         device="cpu",
+        legal_move_masking=legal_move_masking,
     )
 
 
@@ -799,3 +806,56 @@ def test_separate_clipping_reports_preclip_norms():
     assert result.actor_grad_norm >= _network_grad_norm(
         list(policy.actor.parameters())
     )
+
+
+def test_ppo_update_evaluates_actions_under_masked_distribution():
+    # Masked rollout sampling stores masked log-probs; the PPO update must
+    # re-evaluate the same actions under that same masked distribution.
+    policy = make_small_policy(
+        seed=0, legal_move_masking=True, sensor_radius=2, wall_density=0.25
+    )
+    rollout = collect_rollout(policy, steps=2, seed=0)
+
+    assert torch.isfinite(rollout["old_log_probs"]).all()
+    # Sensitivity precondition: masking actually changes at least one
+    # logged log-prob in this rollout, so a consistent update is testable
+    # (an unmasked update would not reproduce the stored values).
+    with torch.no_grad():
+        masked_log_probs, _ = policy.evaluate_actions(
+            rollout["actor"], rollout["actions"]
+        )
+        raw_log_probs, _ = action_log_probs_and_entropies(
+            policy.actor_logits(rollout["actor"]), rollout["actions"]
+        )
+    assert torch.allclose(masked_log_probs, rollout["old_log_probs"])
+    assert float((masked_log_probs - raw_log_probs).abs().max()) > 1e-3
+
+    result = ppo_update_step(
+        policy,
+        **rollout,
+        config=PPOConfig(
+            epochs=1,
+            minibatches=1,
+            learning_rate=1e-3,
+            max_grad_norm=0.5,
+        ),
+        seed=123,
+    )
+
+    for value in (
+        result.actor_loss,
+        result.value_loss,
+        result.entropy_bonus,
+        result.total_loss,
+        result.grad_norm,
+    ):
+        assert math.isfinite(value)
+    # Single minibatch evaluated before any parameter step: ratios are
+    # exactly 1 only if the update used the masked distribution that
+    # produced the stored log-probs.
+    assert result.approx_kl == pytest.approx(0.0, abs=1e-6)
+    assert result.clip_fraction == pytest.approx(0.0, abs=1e-6)
+    assert result.grad_norm > 0.0
+    for parameter in policy.actor.parameters():
+        assert parameter.grad is not None
+        assert torch.isfinite(parameter.grad).all()

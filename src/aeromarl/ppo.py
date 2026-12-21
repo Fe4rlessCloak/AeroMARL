@@ -1,7 +1,7 @@
 """PPO and GAE training math for Part 2 MAPPO.
 
 The functions in this module are pure, hand-checkable operations over raw
-Part 1 team rewards and unmasked per-drone action log-probabilities. Time-limit
+Part 1 team rewards and per-drone action log-probabilities. Time-limit
 truncation bootstraps value targets from the centralized critic without
 treating truncation as a true terminal state. One shared advantage sequence
 is computed per environment timestep and broadcast across drones, while
@@ -28,10 +28,7 @@ from aeromarl.encoding import (
     MAX_MAP_SIZE,
     MAX_SENSOR_WINDOW,
 )
-from aeromarl.policy import (
-    LearnedPolicy,
-    action_log_probs_and_entropies,
-)
+from aeromarl.policy import LearnedPolicy
 
 
 @dataclass(frozen=True)
@@ -712,14 +709,17 @@ def ppo_update_step(
             ).to(device)
         for chunk in torch.tensor_split(permutation, minibatches):
             indices = chunk.to(device)
-            logits = policy.actor(
-                memory.index_select(0, indices),
-                sensor.index_select(0, indices),
-                position.index_select(0, indices),
-                actor_progress.index_select(0, indices),
+            # Evaluate through the policy seam (not policy.actor directly)
+            # so an opt-in legal-move-masked policy re-evaluates actions
+            # under the same masked distribution that sampled them.
+            minibatch = ActorBatch(
+                memory=memory.index_select(0, indices),
+                sensor=sensor.index_select(0, indices),
+                position=position.index_select(0, indices),
+                step_progress=actor_progress.index_select(0, indices),
             )
-            log_probs, entropies = action_log_probs_and_entropies(
-                logits, actions_flat.index_select(0, indices)
+            log_probs, entropies = policy.evaluate_actions(
+                minibatch, actions_flat.index_select(0, indices)
             )
             values = policy.critic(
                 grid.index_select(0, indices),
