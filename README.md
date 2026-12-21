@@ -335,6 +335,8 @@ uv run python scripts/run_learned_playback.py \
 
 The recorded runs were produced from training code commit `2ac62f6` with absolute result paths under the planning repository's `results/` directory; using the relative paths above reproduces the same directory layout. Step 2 regenerates `results/training_benchmark.json`, step 3 regenerates each run directory plus its `results/console_logs/train_<preset>_seed_<seed>.log`, and step 4 regenerates `results/training_runs_summary.json`.
 
+For the later contract-clean campaign's accepted candidate (P1 ego, issues #22/#23 — a candidate, not the documented default above), see [P1 campaign reproduction commands](docs/part-2-training-runs.md#p1-campaign-reproduction-commands) in `docs/part-2-training-runs.md`; its recorded percentages live in issues #22/#23, and rerunning those commands regenerates the aggregates.
+
 ## Project layout
 
 ```text
