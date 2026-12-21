@@ -51,6 +51,8 @@ class PPOConfig:
     value_coef: float = 0.5
     learning_rate: float = 3e-4
     max_grad_norm: float = 0.5
+    normalize_advantages: bool = False
+    separate_grad_clipping: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -112,6 +114,9 @@ class PPOConfig:
         )
         if self.max_grad_norm <= 0.0:
             raise ValueError("max_grad_norm must be greater than 0")
+        for name in ("normalize_advantages", "separate_grad_clipping"):
+            if not isinstance(getattr(self, name), bool):
+                raise ValueError(f"{name} must be a boolean")
 
     def to_dict(self) -> dict[str, Any]:
         """Return a checkpoint/JSON-friendly mapping of every setting."""
@@ -374,9 +379,14 @@ def compute_ppo_loss(
 class PPOUpdateResult:
     """Mean minibatch metrics from one :func:`ppo_update_step` call.
 
-    Losses, entropy, and ``grad_norm`` are averaged over every minibatch
-    update performed. ``grad_norm`` is the pre-clipping total gradient norm
-    across actor and critic parameters.
+    Losses, entropy, ``grad_norm``, and the P0 diagnostics are averaged over
+    every minibatch update performed. ``grad_norm`` is the pre-clipping total
+    gradient norm across actor and critic parameters; ``actor_grad_norm`` and
+    ``critic_grad_norm`` are its separate pre-clipping components (always
+    measured, including in legacy combined-clipping mode). ``approx_kl`` is
+    ``mean(exp(log_ratio) - 1 - log_ratio)`` and ``clip_fraction`` is the
+    fraction of per-drone ratios outside ``[1 - clip_range, 1 + clip_range]``.
+    Diagnostics never affect losses, updates, or RNG ordering.
     """
 
     epochs: int
@@ -388,6 +398,10 @@ class PPOUpdateResult:
     entropy_bonus: float
     total_loss: float
     grad_norm: float
+    actor_grad_norm: float = 0.0
+    critic_grad_norm: float = 0.0
+    approx_kl: float = 0.0
+    clip_fraction: float = 0.0
 
 
 def make_ppo_optimizer(
@@ -406,6 +420,28 @@ def make_ppo_optimizer(
     return torch.optim.Adam(parameters, lr=resolved.learning_rate)
 
 
+def _normalize_advantages(advantages: torch.Tensor) -> torch.Tensor:
+    """Population-normalize detached advantages: ``(a-mean)/std.clamp_min(1e-8)``.
+
+    Constant or singleton inputs normalize to zeros (finite, no NaN).
+    """
+
+    detached = advantages.detach()
+    std = detached.std(correction=0)
+    return (detached - detached.mean()) / std.clamp_min(1e-8)
+
+
+def _grad_norm(parameters: list[torch.Tensor]) -> float:
+    total = sum(
+        parameter.grad.detach().pow(2).sum()
+        for parameter in parameters
+        if parameter.grad is not None
+    )
+    if isinstance(total, int):
+        return 0.0
+    return float(torch.sqrt(total).item())
+
+
 def _validate_update_tensors(
     actor: ActorBatch,
     critic: CriticBatch,
@@ -413,6 +449,8 @@ def _validate_update_tensors(
     old_log_probs: torch.Tensor,
     advantages: torch.Tensor,
     returns: torch.Tensor,
+    *,
+    normalize_advantages: bool = False,
 ) -> tuple[tuple[int, ...], int, torch.Tensor]:
     if not isinstance(actor, ActorBatch):
         raise TypeError("actor must be an ActorBatch")
@@ -498,9 +536,33 @@ def _validate_update_tensors(
             f"(*samples, drones) shape {expected_action_shape}"
         )
     if tuple(advantages.shape) == sample_shape:
-        shared_advantages = broadcast_advantages(advantages, num_drones)
+        # Normalize once over the complete (unbroadcast) rollout, then broadcast.
+        resolved_advantages = (
+            _normalize_advantages(advantages)
+            if normalize_advantages
+            else advantages
+        )
+        shared_advantages = broadcast_advantages(
+            resolved_advantages, num_drones
+        )
     elif tuple(advantages.shape) == expected_action_shape:
-        shared_advantages = advantages
+        if normalize_advantages:
+            # Pre-broadcast team advantages (identical across drones) must
+            # normalize exactly like the unbroadcast form: normalize the
+            # shared slice once, then re-broadcast. Genuinely per-drone
+            # inputs are normalized once over all rollout entries.
+            if num_drones == 1 or bool(
+                torch.equal(
+                    advantages, advantages[..., :1].expand_as(advantages)
+                )
+            ):
+                shared_advantages = broadcast_advantages(
+                    _normalize_advantages(advantages[..., 0]), num_drones
+                )
+            else:
+                shared_advantages = _normalize_advantages(advantages)
+        else:
+            shared_advantages = advantages
     else:
         raise ValueError(
             "advantages must be shared per sample with shape (*samples) or "
@@ -538,6 +600,14 @@ def ppo_update_step(
     ``seed``. If ``optimizer`` is omitted, a fresh Adam optimizer using
     ``config.learning_rate`` is created; pass a persistent optimizer to keep
     its state across calls. Gradients are clipped to ``config.max_grad_norm``.
+
+    With ``config.normalize_advantages``, the detached advantages are
+    population-normalized once over the complete rollout before broadcast /
+    minibatch split; ``returns`` (critic targets) are never changed. With
+    ``config.separate_grad_clipping``, actor and critic gradients are clipped
+    independently at ``max_grad_norm``; otherwise the legacy combined clip is
+    preserved. Separate pre-clip actor/critic norms, approximate KL, and clip
+    fraction are always reported as diagnostics.
     """
 
     if not isinstance(policy, LearnedPolicy):
@@ -561,6 +631,7 @@ def ppo_update_step(
         old_log_probs,
         advantages,
         returns,
+        normalize_advantages=resolved.normalize_advantages,
     )
     sample_count = math.prod(sample_shape) if sample_shape else 1
     device = policy.device
@@ -596,9 +667,9 @@ def ppo_update_step(
 
     if optimizer is None:
         optimizer = make_ppo_optimizer(policy, resolved)
-    parameters = list(policy.actor.parameters()) + list(
-        policy.critic.parameters()
-    )
+    actor_parameters = list(policy.actor.parameters())
+    critic_parameters = list(policy.critic.parameters())
+    parameters = actor_parameters + critic_parameters
     minibatches = min(resolved.minibatches, sample_count)
 
     actor_loss_total = 0.0
@@ -606,6 +677,10 @@ def ppo_update_step(
     entropy_total = 0.0
     total_loss_total = 0.0
     grad_norm_total = 0.0
+    actor_grad_norm_total = 0.0
+    critic_grad_norm_total = 0.0
+    approx_kl_total = 0.0
+    clip_fraction_total = 0.0
     updates = 0
 
     for _ in range(resolved.epochs):
@@ -632,9 +707,10 @@ def ppo_update_step(
                 grid.index_select(0, indices),
                 critic_progress.index_select(0, indices),
             )
+            old_log_probs_mb = old_log_probs_flat.index_select(0, indices)
             losses = compute_ppo_loss(
                 log_probs,
-                old_log_probs_flat.index_select(0, indices),
+                old_log_probs_mb,
                 advantages_flat.index_select(0, indices),
                 values,
                 returns_flat.index_select(0, indices),
@@ -643,18 +719,52 @@ def ppo_update_step(
                 entropy_coef=resolved.entropy_coef,
                 value_coef=resolved.value_coef,
             )
+            # P0 diagnostics (detached; no RNG, no effect on the update).
+            log_ratio = log_probs.detach() - old_log_probs_mb.detach()
+            ratio = torch.exp(log_ratio)
+            approx_kl_mb = float(
+                (ratio - 1.0 - log_ratio).mean().item()
+            )
+            clip_fraction_mb = float(
+                (
+                    (ratio < 1.0 - resolved.clip_range)
+                    | (ratio > 1.0 + resolved.clip_range)
+                )
+                .to(dtype=ratio.dtype)
+                .mean()
+                .item()
+            )
             optimizer.zero_grad(set_to_none=True)
             losses.total_loss.backward()
-            grad_norm = torch.nn.utils.clip_grad_norm_(
-                parameters, resolved.max_grad_norm
-            )
+            # Separate pre-clip norms are always measured before any clipping.
+            actor_grad_norm_mb = _grad_norm(actor_parameters)
+            critic_grad_norm_mb = _grad_norm(critic_parameters)
+            if resolved.separate_grad_clipping:
+                torch.nn.utils.clip_grad_norm_(
+                    actor_parameters, resolved.max_grad_norm
+                )
+                torch.nn.utils.clip_grad_norm_(
+                    critic_parameters, resolved.max_grad_norm
+                )
+                grad_norm_mb = math.sqrt(
+                    actor_grad_norm_mb**2 + critic_grad_norm_mb**2
+                )
+            else:
+                grad_norm = torch.nn.utils.clip_grad_norm_(
+                    parameters, resolved.max_grad_norm
+                )
+                grad_norm_mb = float(grad_norm.detach().item())
             optimizer.step()
 
             actor_loss_total += float(losses.actor_loss.detach().item())
             value_loss_total += float(losses.value_loss.detach().item())
             entropy_total += float(losses.entropy_bonus.detach().item())
             total_loss_total += float(losses.total_loss.detach().item())
-            grad_norm_total += float(grad_norm.detach().item())
+            grad_norm_total += grad_norm_mb
+            actor_grad_norm_total += actor_grad_norm_mb
+            critic_grad_norm_total += critic_grad_norm_mb
+            approx_kl_total += approx_kl_mb
+            clip_fraction_total += clip_fraction_mb
             updates += 1
 
     return PPOUpdateResult(
@@ -667,4 +777,8 @@ def ppo_update_step(
         entropy_bonus=entropy_total / updates,
         total_loss=total_loss_total / updates,
         grad_norm=grad_norm_total / updates,
+        actor_grad_norm=actor_grad_norm_total / updates,
+        critic_grad_norm=critic_grad_norm_total / updates,
+        approx_kl=approx_kl_total / updates,
+        clip_fraction=clip_fraction_total / updates,
     )

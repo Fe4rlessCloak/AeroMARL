@@ -41,6 +41,11 @@ _UPDATE_CSV_FIELDS = (
     "entropy_bonus",
     "total_loss",
     "grad_norm",
+    "actor_grad_norm",
+    "critic_grad_norm",
+    "approx_kl",
+    "clip_fraction",
+    "explained_variance",
     "mean_reward",
     "mean_return",
     "mean_value",
@@ -75,6 +80,12 @@ class UpdateRecord:
     mean_reward: float
     mean_return: float
     mean_value: float
+    # P0 diagnostics (defaulted for backward-compatible construction).
+    actor_grad_norm: float = 0.0
+    critic_grad_norm: float = 0.0
+    approx_kl: float = 0.0
+    clip_fraction: float = 0.0
+    explained_variance: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -90,6 +101,11 @@ class UpdateRecord:
             "entropy_bonus": finite_or_none(self.entropy_bonus),
             "total_loss": finite_or_none(self.total_loss),
             "grad_norm": finite_or_none(self.grad_norm),
+            "actor_grad_norm": finite_or_none(self.actor_grad_norm),
+            "critic_grad_norm": finite_or_none(self.critic_grad_norm),
+            "approx_kl": finite_or_none(self.approx_kl),
+            "clip_fraction": finite_or_none(self.clip_fraction),
+            "explained_variance": finite_or_none(self.explained_variance),
             "mean_reward": finite_or_none(self.mean_reward),
             "mean_return": finite_or_none(self.mean_return),
             "mean_value": finite_or_none(self.mean_value),
@@ -151,6 +167,13 @@ def write_updates_csv(
                     "entropy_bonus": csv_float(record.entropy_bonus),
                     "total_loss": csv_float(record.total_loss),
                     "grad_norm": csv_float(record.grad_norm),
+                    "actor_grad_norm": csv_float(record.actor_grad_norm),
+                    "critic_grad_norm": csv_float(record.critic_grad_norm),
+                    "approx_kl": csv_float(record.approx_kl),
+                    "clip_fraction": csv_float(record.clip_fraction),
+                    "explained_variance": csv_float(
+                        record.explained_variance
+                    ),
                     "mean_reward": csv_float(record.mean_reward),
                     "mean_return": csv_float(record.mean_return),
                     "mean_value": csv_float(record.mean_value),

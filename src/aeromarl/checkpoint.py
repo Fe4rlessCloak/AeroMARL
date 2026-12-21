@@ -30,7 +30,23 @@ from aeromarl.networks import ActorNetwork, CriticNetwork, NetworkConfig
 from aeromarl.policy import LearnedPolicy, resolve_device
 
 CHECKPOINT_FORMAT = "aeromarl-checkpoint"
-CHECKPOINT_VERSION = 1
+CHECKPOINT_VERSION = 2
+_SUPPORTED_CHECKPOINT_VERSIONS = (1, 2)
+# Exact historical (v1) architecture key set, before actor/critic
+# architecture identifiers were added in format v2.
+_V1_ARCHITECTURE_KEYS = (
+    "memory_channels",
+    "sensor_channels",
+    "critic_channels",
+    "map_size",
+    "sensor_window",
+    "action_count",
+    "actor_conv_channels",
+    "sensor_conv_channels",
+    "critic_conv_channels",
+    "actor_hidden_dim",
+    "critic_hidden_dim",
+)
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _TOP_LEVEL_KEYS = (
@@ -369,12 +385,51 @@ def _load_payload(path: Path) -> Mapping[str, Any]:
             f"expected {CHECKPOINT_FORMAT!r}"
         )
     version = payload.get("format_version")
-    if isinstance(version, bool) or version != CHECKPOINT_VERSION:
+    if (
+        isinstance(version, bool)
+        or not isinstance(version, int)
+        or version not in _SUPPORTED_CHECKPOINT_VERSIONS
+    ):
         raise CheckpointError(
             f"unsupported checkpoint format version {version!r}; "
-            f"expected {CHECKPOINT_VERSION}"
+            f"expected one of {_SUPPORTED_CHECKPOINT_VERSIONS}"
         )
     return payload
+
+
+def _network_config_from_payload(
+    payload: Mapping[str, Any],
+) -> NetworkConfig:
+    """Rebuild the network config, expanding genuine v1 payloads to legacy.
+
+    V1 architectures must match the exact historical key set; the legacy
+    architecture identifiers are then supplied. V2 requires the complete
+    current schema (enforced by ``NetworkConfig.from_dict``).
+    """
+
+    architecture = payload["architecture"]
+    if payload.get("format_version") == 1:
+        if not isinstance(architecture, Mapping):
+            raise ValueError("architecture must be a mapping")
+        keys = set(architecture)
+        missing = set(_V1_ARCHITECTURE_KEYS) - keys
+        if missing:
+            raise ValueError(
+                "architecture is missing key(s): "
+                + ", ".join(sorted(missing))
+            )
+        unknown = keys - set(_V1_ARCHITECTURE_KEYS)
+        if unknown:
+            raise ValueError(
+                "architecture has unknown key(s): "
+                + ", ".join(sorted(unknown))
+            )
+        architecture = {
+            **architecture,
+            "actor_architecture": "legacy",
+            "critic_architecture": "legacy",
+        }
+    return NetworkConfig.from_dict(architecture)
 
 
 def _validate_finite_weights(
@@ -410,7 +465,7 @@ def load_checkpoint(
     payload = _load_payload(checkpoint_path)
 
     try:
-        network_config = NetworkConfig.from_dict(payload["architecture"])
+        network_config = _network_config_from_payload(payload)
     except (TypeError, ValueError) as error:
         raise CheckpointError(
             f"incompatible checkpoint architecture: {error}"

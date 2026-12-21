@@ -1,0 +1,24 @@
+# P0 control (issue #22, Part E): contract-clean baseline reproducing the
+# exp-001 intended settings. Single change vs configs/training_default.yaml:
+# learning_rate 0.0003 -> 0.0006 (budget stays 300000 steps).
+preset: default
+seed: 0
+total_environment_steps: 300000
+num_envs: 8
+rollout_steps: 64
+learning_rate: 0.0006
+discount: 0.99
+gae_lambda: 0.95
+clip_range: 0.2
+epochs: 4
+minibatches: 4
+entropy_coef: 0.01
+value_coef: 0.5
+max_grad_norm: 0.5
+normalize_advantages: false
+separate_grad_clipping: false
+validation_interval_steps: 20000
+validation_scenario_count: 30
+validate_at_start: true
+actor_architecture: legacy
+critic_architecture: legacy

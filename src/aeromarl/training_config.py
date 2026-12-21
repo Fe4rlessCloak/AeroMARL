@@ -9,6 +9,7 @@ from typing import Any, Mapping
 
 import yaml
 
+from aeromarl.networks import ACTOR_ARCHITECTURES, CRITIC_ARCHITECTURES
 from aeromarl.ppo import PPOConfig
 from aeromarl.presets import PRESET_NAMES, seeds_for_split
 from aeromarl.validation import (
@@ -58,9 +59,16 @@ class TrainingConfig:
     entropy_coef: float = _PPO_DEFAULTS.entropy_coef
     value_coef: float = _PPO_DEFAULTS.value_coef
     max_grad_norm: float = _PPO_DEFAULTS.max_grad_norm
+    # Opt-in PPO behaviors (implemented in ppo.py by their owner agent);
+    # declared here so TrainingConfig stays in sync with PPOConfig's
+    # _PPO_FIELD_NAMES derivation once those fields land there.
+    normalize_advantages: bool = False
+    separate_grad_clipping: bool = False
     validation_interval_steps: int = 20_000
     validation_scenario_count: int = 30
     validate_at_start: bool = True
+    actor_architecture: str = "legacy"
+    critic_architecture: str = "legacy"
 
     def __post_init__(self) -> None:
         if not isinstance(self.preset, str) or self.preset not in PRESET_NAMES:
@@ -96,6 +104,27 @@ class TrainingConfig:
         seeds_for_split("validation", count=self.validation_scenario_count)
         if not isinstance(self.validate_at_start, bool):
             raise ValueError("validate_at_start must be a boolean")
+        for name in ("normalize_advantages", "separate_grad_clipping"):
+            if not isinstance(getattr(self, name), bool):
+                raise ValueError(f"{name} must be a boolean")
+        if (
+            not isinstance(self.actor_architecture, str)
+            or self.actor_architecture not in ACTOR_ARCHITECTURES
+        ):
+            raise ValueError(
+                f"unsupported actor_architecture "
+                f"{self.actor_architecture!r}; expected one of "
+                + ", ".join(ACTOR_ARCHITECTURES)
+            )
+        if (
+            not isinstance(self.critic_architecture, str)
+            or self.critic_architecture not in CRITIC_ARCHITECTURES
+        ):
+            raise ValueError(
+                f"unsupported critic_architecture "
+                f"{self.critic_architecture!r}; expected one of "
+                + ", ".join(CRITIC_ARCHITECTURES)
+            )
 
     @property
     def ppo_config(self) -> PPOConfig:
@@ -120,7 +149,14 @@ class TrainingConfig:
             raise ValueError("training config must be a mapping")
         expected = {field.name for field in fields(cls)}
         keys = set(data)
-        missing = expected - keys
+        # Legacy schemas predate these opt-in fields; their defaults apply.
+        optional = {
+            "actor_architecture",
+            "critic_architecture",
+            "normalize_advantages",
+            "separate_grad_clipping",
+        }
+        missing = expected - keys - optional
         if missing:
             raise ValueError(
                 "training config is missing key(s): "
@@ -132,7 +168,7 @@ class TrainingConfig:
                 "training config has unknown key(s): "
                 + ", ".join(sorted(unknown))
             )
-        return cls(**{name: data[name] for name in expected})
+        return cls(**{name: data[name] for name in expected if name in data})
 
 
 _TRAINING_CONFIG_FIELDS = tuple(
@@ -248,6 +284,34 @@ def add_training_arguments(
         action=argparse.BooleanOptionalAction,
         default=None,
         help="run a validation check before the first update",
+    )
+    parser.add_argument(
+        "--actor-architecture",
+        dest="actor_architecture",
+        choices=ACTOR_ARCHITECTURES,
+        default=None,
+        help="actor architecture identifier",
+    )
+    parser.add_argument(
+        "--critic-architecture",
+        dest="critic_architecture",
+        choices=CRITIC_ARCHITECTURES,
+        default=None,
+        help="critic architecture identifier",
+    )
+    parser.add_argument(
+        "--normalize-advantages",
+        dest="normalize_advantages",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="normalize advantages before PPO minibatch updates",
+    )
+    parser.add_argument(
+        "--separate-grad-clipping",
+        dest="separate_grad_clipping",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="clip actor and critic gradients separately",
     )
     return parser
 

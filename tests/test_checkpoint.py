@@ -540,3 +540,116 @@ def test_loaded_untrained_policy_runs_runner_metrics_and_renderer(tmp_path):
 def test_current_code_commit_returns_string(tmp_path):
     commit = current_code_commit(tmp_path)
     assert isinstance(commit, str) and commit
+
+
+_V1_ARCHITECTURE_KEYS = {
+    "memory_channels",
+    "sensor_channels",
+    "critic_channels",
+    "map_size",
+    "sensor_window",
+    "action_count",
+    "actor_conv_channels",
+    "sensor_conv_channels",
+    "critic_conv_channels",
+    "actor_hidden_dim",
+    "critic_hidden_dim",
+}
+
+
+def test_checkpoint_v2_round_trip(tmp_path):
+    policy = make_policy(seed=21)
+    path = save_checkpoint(
+        tmp_path / "v2.pt", policy, make_metadata(policy.env_config)
+    )
+
+    payload = load_payload(path)
+    assert payload["format_version"] == 2
+    assert payload["architecture"]["actor_architecture"] == "legacy"
+    assert payload["architecture"]["critic_architecture"] == "legacy"
+
+    loaded = load_checkpoint(path)
+    assert loaded.network_config == policy.network_config
+    assert "action_head.0.weight" in loaded.actor.state_dict()
+
+
+def test_checkpoint_v1_payload_loads_as_legacy(tmp_path):
+    policy = make_policy(seed=22)
+    v2_path = save_checkpoint(
+        tmp_path / "v2.pt", policy, make_metadata(policy.env_config)
+    )
+    payload = load_payload(v2_path)
+    # Genuine historical v1 shape: exact old architecture key set, version 1,
+    # legacy state-dict names (actor.action_head / critic.value_head).
+    payload["format_version"] = 1
+    payload["architecture"] = {
+        key: value
+        for key, value in payload["architecture"].items()
+        if key in _V1_ARCHITECTURE_KEYS
+    }
+    assert set(payload["architecture"]) == _V1_ARCHITECTURE_KEYS
+    assert "action_head.0.weight" in payload["actor_state_dict"]
+    v1_path = tmp_path / "v1.pt"
+    save_payload(v1_path, payload)
+
+    loaded = load_checkpoint(v1_path)
+
+    assert loaded.network_config.actor_architecture == "legacy"
+    assert loaded.network_config.critic_architecture == "legacy"
+    assert loaded.network_config == policy.network_config
+    for key, value in policy.actor.state_dict().items():
+        assert torch.equal(value, loaded.actor.state_dict()[key])
+
+
+def test_checkpoint_v1_rejects_non_historical_architecture_keys(tmp_path):
+    policy = make_policy(seed=23)
+    path = save_checkpoint(
+        tmp_path / "base.pt", policy, make_metadata(policy.env_config)
+    )
+    payload = load_payload(path)
+    payload["format_version"] = 1
+    # Keep the v2 architecture keys in a v1 payload: not the historical set.
+    v1_path = tmp_path / "v1_bad.pt"
+    save_payload(v1_path, payload)
+    with pytest.raises(CheckpointError, match="incompatible checkpoint architecture"):
+        load_checkpoint(v1_path)
+
+    payload2 = load_payload(path)
+    payload2["format_version"] = 1
+    payload2["architecture"] = {
+        key: value
+        for key, value in payload2["architecture"].items()
+        if key in _V1_ARCHITECTURE_KEYS
+    }
+    del payload2["architecture"]["critic_hidden_dim"]
+    v1_missing = tmp_path / "v1_missing.pt"
+    save_payload(v1_missing, payload2)
+    with pytest.raises(CheckpointError, match="incompatible checkpoint architecture"):
+        load_checkpoint(v1_missing)
+
+
+def test_checkpoint_v2_requires_complete_architecture_schema(tmp_path):
+    policy = make_policy(seed=24)
+    path = save_checkpoint(
+        tmp_path / "base.pt", policy, make_metadata(policy.env_config)
+    )
+    payload = load_payload(path)
+    del payload["architecture"]["critic_architecture"]
+    bad_path = tmp_path / "v2_missing.pt"
+    save_payload(bad_path, payload)
+    with pytest.raises(CheckpointError, match="incompatible checkpoint architecture"):
+        load_checkpoint(bad_path)
+
+
+def test_checkpoint_rejects_unsupported_versions(tmp_path):
+    policy = make_policy(seed=25)
+    path = save_checkpoint(
+        tmp_path / "base.pt", policy, make_metadata(policy.env_config)
+    )
+    for version in (0, 3, "2"):
+        payload = load_payload(path)
+        payload["format_version"] = version
+        bad_path = tmp_path / f"bad_version_{version}.pt"
+        save_payload(bad_path, payload)
+        with pytest.raises(CheckpointError, match="format version"):
+            load_checkpoint(bad_path)

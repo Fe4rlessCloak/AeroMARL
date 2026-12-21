@@ -122,6 +122,28 @@ def validation_rank_key(
     return (-detection, -coverage, efficiency, environment_steps)
 
 
+def _explained_variance(values: torch.Tensor, returns: torch.Tensor) -> float:
+    """Critic explained variance ``1 - Var(returns-values)/Var(returns)``.
+
+    Uses population variance over the rollout. When returns are constant
+    (zero population variance, including a singleton rollout) explained
+    variance is undefined; report ``0.0`` — a finite sentinel that keeps
+    JSON (``allow_nan=False``) and CSV serialization valid — rather than
+    ``None``/NaN (``finite_or_none``/``csv_float`` would blank it anyway).
+    """
+
+    values64 = values.detach().to(dtype=torch.float64).reshape(-1)
+    returns64 = returns.detach().to(dtype=torch.float64).reshape(-1)
+    if returns64.numel() == 0:
+        return 0.0
+    returns_var = float(returns64.var(correction=0).item())
+    if not math.isfinite(returns_var) or returns_var <= 0.0:
+        return 0.0
+    residual_var = float((returns64 - values64).var(correction=0).item())
+    result = 1.0 - residual_var / returns_var
+    return result if math.isfinite(result) else 0.0
+
+
 @dataclass(frozen=True)
 class TrainingResult:
     """Completed training run result, records, and artifact paths."""
@@ -259,6 +281,28 @@ def validate_training_device_and_budget(
     return resolved_device
 
 
+def _resolve_network_config(
+    config: TrainingConfig,
+    network_config: NetworkConfig | None,
+) -> NetworkConfig:
+    """Resolve the network config for a run.
+
+    An explicit ``network_config`` (the small-network test seam) wins over
+    the ``TrainingConfig`` architecture selection; otherwise the training
+    config's actor/critic architecture identifiers are applied to a default
+    ``NetworkConfig``.
+    """
+
+    if network_config is not None:
+        if not isinstance(network_config, NetworkConfig):
+            raise TypeError("network_config must be a NetworkConfig or None")
+        return network_config
+    return NetworkConfig(
+        actor_architecture=config.actor_architecture,
+        critic_architecture=config.critic_architecture,
+    )
+
+
 def run_training(
     config: TrainingConfig | None = None,
     *,
@@ -286,10 +330,9 @@ def run_training(
     resolved_device = validate_training_device_and_budget(
         device, resolved_config.total_environment_steps
     )
-    if network_config is not None and not isinstance(
-        network_config, NetworkConfig
-    ):
-        raise TypeError("network_config must be a NetworkConfig or None")
+    resolved_requested_network_config = _resolve_network_config(
+        resolved_config, network_config
+    )
     resolved_env_config = preset_config(resolved_config.preset)
     resolved_commit = (
         current_code_commit() if code_commit is None else code_commit
@@ -301,7 +344,7 @@ def run_training(
 
     policy = LearnedPolicy(
         env_config=resolved_env_config,
-        network_config=network_config,
+        network_config=resolved_requested_network_config,
         device=resolved_device,
     )
     resolved_network_config = policy.network_config
@@ -491,6 +534,11 @@ def run_training(
                 mean_reward=float(rewards.mean().item()),
                 mean_return=float(gae.returns.mean().item()),
                 mean_value=float(values.mean().item()),
+                actor_grad_norm=update_result.actor_grad_norm,
+                critic_grad_norm=update_result.critic_grad_norm,
+                approx_kl=update_result.approx_kl,
+                clip_fraction=update_result.clip_fraction,
+                explained_variance=_explained_variance(values, gae.returns),
             )
         )
 
