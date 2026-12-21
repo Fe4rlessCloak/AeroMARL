@@ -48,11 +48,14 @@ def make_test_config(**overrides):
     return load_config(overrides=values)
 
 
-def make_test_policy(seed=0, **config_overrides):
+def make_test_policy(seed=0, *, legal_move_masking=False, **config_overrides):
     """Build a deterministically seeded learned policy for tests."""
 
     torch.manual_seed(seed)
-    return LearnedPolicy(env_config=make_test_config(**config_overrides))
+    return LearnedPolicy(
+        env_config=make_test_config(**config_overrides),
+        legal_move_masking=legal_move_masking,
+    )
 
 
 def make_test_metadata(env_config, **overrides):
@@ -79,17 +82,23 @@ def make_test_checkpoint(
     seed=0,
     name="policy.pt",
     metadata_overrides=None,
+    legal_move_masking=False,
 ):
     """Save a deterministic checkpoint for evaluation and playback tests."""
 
     config = preset_config(preset)
+    overrides = dict(metadata_overrides or {})
+    variant = overrides.pop("legal_move_masking", legal_move_masking)
     torch.manual_seed(seed)
-    policy = LearnedPolicy(env_config=config)
+    policy = LearnedPolicy(
+        env_config=config, legal_move_masking=variant
+    )
     metadata = make_test_metadata(
         config,
         preset=preset,
         training_seed=seed,
-        **(metadata_overrides or {}),
+        legal_move_masking=variant,
+        **overrides,
     )
     path = save_checkpoint(tmp_path / name, policy, metadata)
     return path, config, metadata

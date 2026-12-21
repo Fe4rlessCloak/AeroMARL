@@ -20,5 +20,6 @@ separate_grad_clipping: false
 validation_interval_steps: 20000
 validation_scenario_count: 30
 validate_at_start: true
+legal_move_masking: false
 actor_architecture: legacy
 critic_architecture: legacy

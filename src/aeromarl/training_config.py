@@ -64,6 +64,7 @@ class TrainingConfig:
     validation_interval_steps: int = 20_000
     validation_scenario_count: int = 30
     validate_at_start: bool = True
+    legal_move_masking: bool = False
     actor_architecture: str = "legacy"
     critic_architecture: str = "legacy"
 
@@ -101,6 +102,8 @@ class TrainingConfig:
         seeds_for_split("validation", count=self.validation_scenario_count)
         if not isinstance(self.validate_at_start, bool):
             raise ValueError("validate_at_start must be a boolean")
+        if not isinstance(self.legal_move_masking, bool):
+            raise ValueError("legal_move_masking must be a boolean")
         # normalize_advantages/separate_grad_clipping are validated by the
         # PPOConfig construction above (same ValueError/message).
         if (
@@ -141,10 +144,11 @@ class TrainingConfig:
     def from_dict(cls, data: Any) -> "TrainingConfig":
         """Rebuild training settings.
 
-        Rejects unknown keys and missing required keys. The four fields
+        Rejects unknown keys and missing required keys. The fields
         ``actor_architecture``, ``critic_architecture``,
-        ``normalize_advantages`` and ``separate_grad_clipping`` are
-        legacy-optional: when absent their dataclass defaults apply.
+        ``normalize_advantages``, ``separate_grad_clipping`` and
+        ``legal_move_masking`` are legacy-optional: when absent their
+        dataclass defaults apply.
         """
 
         if not isinstance(data, Mapping):
@@ -157,6 +161,7 @@ class TrainingConfig:
             "critic_architecture",
             "normalize_advantages",
             "separate_grad_clipping",
+            "legal_move_masking",
         }
         missing = expected - keys - optional
         if missing:
@@ -314,6 +319,14 @@ def add_training_arguments(
         action=argparse.BooleanOptionalAction,
         default=None,
         help="clip actor and critic gradients separately",
+    )
+    parser.add_argument(
+        "--legal-move-masking",
+        dest="legal_move_masking",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="exclude moves illegal in the current sensor window "
+        "(out-of-contract side experiment, spec #25)",
     )
     return parser
 
