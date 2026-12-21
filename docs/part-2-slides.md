@@ -334,16 +334,18 @@ Recorded host: RTX 4060 Ti 16 GB (15.6 GiB), `torch 2.16.0+cu132`, CUDA 13.2.
 
 ---
 
-## Slide 18 — Side experiment placeholder: out-of-contract
+## Slide 18 — Side experiment: out-of-contract (historical fallback)
 
-**Out-of-contract side experiment — placeholder**
+**Out-of-contract side experiment — outside the ADR-0002 / Part 2 spec contract (no action masking allowed there); side experiment only, not a headline result**
 
-- Deliberately left blank here
-- This slot sits outside the headline contract and forms no part of the headline results
-- It will be filled later, or removed, once a separate decision is made
-- Until then it contains no results, so please draw no conclusion from this blank slide
+- **Validation split, legacy architecture:** hard_large survivor detection: exp-002 **36.3% → exp-003 63.1% (+26.8 pts)**.
+- exp-002 = greedy-only masking (crossing out illegal buttons only when acting); exp-003 = consistent masking in rollouts + PPO updates (crossing out illegal buttons the same way in training and acting). The comparison isolates **where** the mask is applied, not masking-vs-nothing.
+- **Confounds:** legacy (pre-P1-ego) architecture; the exp-001 learning-rate predecessor in the lineage (3e-4→6e-4); and the greedy-only predecessor (exp-002). Labelled validation, legacy architecture — not the headline policy.
+- **Collision caveat:** collision reductions under masking are partly **by construction** — illegal moves are crossed out before the policy chooses, so fewer collisions do not by themselves show learned collision avoidance.
+- Context: even masked exp-004 hard_large completion was **13.3%** vs BaselineExplorer **60.0%** (validation) — masking alone did not solve completion.
+- Source: issue #22 Part C historical validation, restated in issue #23.
 
-**Speaker notes:** If asked about this slide, say only that it is separate side work outside the contract, kept apart from the headline evidence, and left empty until a separate decision is made. Point to the future-work slide for the spoken explanation of why masking needs a separate decision.
+**Speaker notes:** This is the historical fall-back side slot (state (b)), kept separate from the headline evidence because masking sits outside the ADR-0002 / Part 2 contract. In plain words, masking means crossing out illegal buttons. Say the 36.3% → 63.1% rise only with its labels — validation split, legacy (pre-P1-ego) architecture, exp-001 learning-rate predecessor (3e-4→6e-4) and greedy-only predecessor — and stress that exp-002 → exp-003 isolates where the mask is applied (greedy-only vs consistent masking in rollouts + PPO updates), not masking-vs-nothing. Add the collision caveat verbatim from the slide: reductions are partly by construction. If challenged on fairness, use the masking-parity spoken answer on the future-work slide notes word for word.
 
 ---
 
