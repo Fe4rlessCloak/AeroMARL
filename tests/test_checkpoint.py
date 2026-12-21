@@ -17,6 +17,7 @@ from aeromarl.checkpoint import (
     CheckpointMetadata,
     current_code_commit,
     load_checkpoint,
+    resolve_checkpoint,
     save_checkpoint,
     state_dict_to_cpu,
 )
@@ -653,3 +654,166 @@ def test_checkpoint_rejects_unsupported_versions(tmp_path):
         save_payload(bad_path, payload)
         with pytest.raises(CheckpointError, match="format version"):
             load_checkpoint(bad_path)
+
+
+def test_legal_move_masking_checkpoint_round_trip_within_variant(tmp_path):
+    for variant in (False, True):
+        policy = make_policy(seed=31, legal_move_masking=variant)
+        metadata = make_metadata(
+            policy.env_config, legal_move_masking=variant
+        )
+        path = save_checkpoint(
+            tmp_path / f"variant_{variant}.pt", policy, metadata
+        )
+
+        loaded = load_checkpoint(
+            path, expected_legal_move_masking=variant
+        )
+
+        assert loaded.legal_move_masking is variant
+        assert loaded.metadata.legal_move_masking is variant
+        assert loaded.metadata == metadata
+        batch = TrainingEnvAdapter(policy.env_config, num_envs=2).reset(
+            [1, 2]
+        )
+        assert torch.equal(
+            policy.deterministic_action_indices(batch.actor),
+            loaded.deterministic_action_indices(batch.actor),
+        )
+
+
+def test_legal_move_masking_mismatched_variant_load_fails_clearly(tmp_path):
+    policy = make_policy(seed=32, legal_move_masking=True)
+    metadata = make_metadata(policy.env_config, legal_move_masking=True)
+    path = save_checkpoint(tmp_path / "masked.pt", policy, metadata)
+
+    with pytest.raises(CheckpointError, match="legal_move_masking"):
+        load_checkpoint(path, expected_legal_move_masking=False)
+
+    unmasked = make_policy(seed=33)
+    plain_path = save_checkpoint(
+        tmp_path / "plain.pt",
+        unmasked,
+        make_metadata(unmasked.env_config),
+    )
+    with pytest.raises(CheckpointError, match="legal_move_masking"):
+        load_checkpoint(plain_path, expected_legal_move_masking=True)
+
+
+def test_legal_move_masking_legacy_checkpoint_without_key_loads_unmasked(
+    tmp_path,
+):
+    policy = make_policy(seed=34)
+    path = save_checkpoint(
+        tmp_path / "policy.pt", policy, make_metadata(policy.env_config)
+    )
+    payload = load_payload(path)
+    legacy_metadata = dict(payload["metadata"])
+    legacy_metadata.pop("legal_move_masking")
+    payload["metadata"] = legacy_metadata
+    legacy_path = tmp_path / "legacy.pt"
+    save_payload(legacy_path, payload)
+
+    loaded = load_checkpoint(legacy_path)
+
+    assert loaded.legal_move_masking is False
+    assert loaded.metadata.legal_move_masking is False
+
+
+def test_legal_move_masking_resolve_checkpoint_mismatch(tmp_path):
+    policy = make_policy(seed=35, legal_move_masking=True)
+    config = policy.env_config
+
+    resolved = resolve_checkpoint(
+        policy,
+        preset="default",
+        config=config,
+        expected_legal_move_masking=True,
+    )
+    assert resolved is policy
+
+    with pytest.raises(CheckpointError, match="legal_move_masking"):
+        resolve_checkpoint(
+            policy,
+            preset="default",
+            config=config,
+            expected_legal_move_masking=False,
+        )
+
+    metadata = make_metadata(config, legal_move_masking=True)
+    path = save_checkpoint(tmp_path / "masked.pt", policy, metadata)
+    with pytest.raises(CheckpointError, match="legal_move_masking"):
+        resolve_checkpoint(
+            path,
+            preset="default",
+            config=config,
+            expected_legal_move_masking=False,
+        )
+    loaded = resolve_checkpoint(
+        path,
+        preset="default",
+        config=config,
+        expected_legal_move_masking=True,
+    )
+    assert loaded.legal_move_masking is True
+
+
+def test_save_checkpoint_rejects_metadata_variant_mismatch(tmp_path):
+    policy = make_policy(seed=36, legal_move_masking=True)
+    wrong_metadata = make_metadata(
+        policy.env_config, legal_move_masking=False
+    )
+    with pytest.raises(CheckpointError, match="legal_move_masking"):
+        save_checkpoint(tmp_path / "bad.pt", policy, wrong_metadata)
+
+    training_config = {"preset": "default", "legal_move_masking": False}
+    clashing_metadata = make_metadata(
+        policy.env_config,
+        legal_move_masking=True,
+        training_config=training_config,
+    )
+    with pytest.raises(CheckpointError, match="legal_move_masking"):
+        save_checkpoint(tmp_path / "bad2.pt", policy, clashing_metadata)
+
+
+def test_legal_move_masking_metadata_and_policy_reject_non_bool():
+    policy = make_policy(seed=37)
+    with pytest.raises(ValueError):
+        make_metadata(policy.env_config, legal_move_masking=1)
+    with pytest.raises(ValueError):
+        make_metadata(policy.env_config, legal_move_masking="yes")
+    with pytest.raises(ValueError):
+        LearnedPolicy(
+            env_config=policy.env_config, legal_move_masking=1
+        )
+
+
+def test_legal_move_masking_off_is_bit_identical_to_default():
+    default_policy = make_policy(seed=38)
+    explicit_off = make_policy(seed=38, legal_move_masking=False)
+    batch = TrainingEnvAdapter(
+        default_policy.env_config, num_envs=2
+    ).reset([3, 4])
+
+    assert torch.equal(
+        default_policy.deterministic_action_indices(batch.actor),
+        explicit_off.deterministic_action_indices(batch.actor),
+    )
+    default_sample = default_policy.stochastic_actions(
+        batch.actor, generator=torch.Generator().manual_seed(7)
+    )
+    off_sample = explicit_off.stochastic_actions(
+        batch.actor, generator=torch.Generator().manual_seed(7)
+    )
+    assert torch.equal(default_sample.actions, off_sample.actions)
+    assert torch.equal(default_sample.log_probs, off_sample.log_probs)
+    assert torch.equal(default_sample.entropies, off_sample.entropies)
+
+    default_log_probs, default_entropies = default_policy.evaluate_actions(
+        batch.actor, default_sample.actions
+    )
+    off_log_probs, off_entropies = explicit_off.evaluate_actions(
+        batch.actor, off_sample.actions
+    )
+    assert torch.equal(default_log_probs, off_log_probs)
+    assert torch.equal(default_entropies, off_entropies)

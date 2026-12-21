@@ -217,6 +217,60 @@ def test_training_cli_arguments_wire_opt_in_fields(tmp_path):
     assert config.separate_grad_clipping is True
 
 
+def test_legal_move_masking_defaults_off_and_round_trips():
+    assert TrainingConfig().legal_move_masking is False
+
+    enabled = TrainingConfig(legal_move_masking=True)
+    assert enabled.legal_move_masking is True
+    assert TrainingConfig.from_dict(enabled.to_dict()) == enabled
+
+
+def test_training_config_from_dict_legacy_without_legal_move_masking():
+    legacy = {
+        key: value
+        for key, value in TrainingConfig().to_dict().items()
+        if key != "legal_move_masking"
+    }
+
+    restored = TrainingConfig.from_dict(legacy)
+
+    assert restored.legal_move_masking is False
+
+
+@pytest.mark.parametrize(
+    "value", [1, 0, "yes", None]
+)
+def test_training_config_rejects_non_bool_legal_move_masking(value):
+    with pytest.raises(ValueError):
+        TrainingConfig(legal_move_masking=value)
+
+
+def test_legal_move_masking_cli_opt_in_and_opt_out(tmp_path):
+    parser = argparse.ArgumentParser()
+    add_training_arguments(parser)
+    yaml_path = tmp_path / "tiny.yaml"
+    yaml_path.write_text("seed: 3\nlegal_move_masking: true\n")
+
+    enabled = training_config_from_args(
+        parser.parse_args(["--config", str(yaml_path)])
+    )
+    assert enabled.legal_move_masking is True
+
+    disabled = training_config_from_args(
+        parser.parse_args(
+            ["--config", str(yaml_path), "--no-legal-move-masking"]
+        )
+    )
+    assert disabled.legal_move_masking is False
+
+    cli_enabled = training_config_from_args(
+        parser.parse_args(
+            ["--config", str(yaml_path), "--legal-move-masking"]
+        )
+    )
+    assert cli_enabled.legal_move_masking is True
+
+
 def test_resolve_network_config_uses_training_architectures_without_explicit():
     from aeromarl.training import _resolve_network_config
 
@@ -302,6 +356,33 @@ def test_run_training_persists_effective_architectures_over_config(tmp_path):
     assert result.config.critic_architecture == "legacy"
     payload = json.loads(result.log_json_path.read_text(encoding="utf-8"))
     assert payload["config"] == loaded.metadata.training_config
+
+
+def test_run_training_persists_legal_move_masking_opt_in(tmp_path):
+    result = run_tiny_training(
+        tmp_path, name="masked-run", legal_move_masking=True
+    )
+
+    loaded = load_checkpoint(result.checkpoint_path)
+    assert result.config.legal_move_masking is True
+    assert loaded.legal_move_masking is True
+    assert loaded.metadata.legal_move_masking is True
+    assert loaded.metadata.training_config["legal_move_masking"] is True
+    payload = json.loads(result.log_json_path.read_text(encoding="utf-8"))
+    assert payload["config"]["legal_move_masking"] is True
+    assert payload["config"] == loaded.metadata.training_config
+
+
+def test_run_training_persists_legal_move_masking_default_off(tmp_path):
+    result = run_tiny_training(tmp_path, name="unmasked-run")
+
+    loaded = load_checkpoint(result.checkpoint_path)
+    assert result.config.legal_move_masking is False
+    assert loaded.legal_move_masking is False
+    assert loaded.metadata.legal_move_masking is False
+    assert loaded.metadata.training_config["legal_move_masking"] is False
+    payload = json.loads(result.log_json_path.read_text(encoding="utf-8"))
+    assert payload["config"]["legal_move_masking"] is False
 
 
 def test_training_config_loads_yaml_and_applies_overrides(tmp_path: Path):

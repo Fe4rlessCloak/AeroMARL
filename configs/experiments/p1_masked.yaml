@@ -1,0 +1,24 @@
+# P1 ego actor + legal-move masking (issue #25 side experiment, out of
+# contract vs ADR-0002). Changes vs p1_ego.yaml: actor stays ego, masking on.
+preset: default
+seed: 0
+total_environment_steps: 300000
+num_envs: 8
+rollout_steps: 64
+learning_rate: 0.0006
+discount: 0.99
+gae_lambda: 0.95
+clip_range: 0.2
+epochs: 4
+minibatches: 4
+entropy_coef: 0.01
+value_coef: 0.5
+max_grad_norm: 0.5
+normalize_advantages: false
+separate_grad_clipping: false
+validation_interval_steps: 20000
+validation_scenario_count: 30
+validate_at_start: true
+legal_move_masking: true
+actor_architecture: ego
+critic_architecture: legacy

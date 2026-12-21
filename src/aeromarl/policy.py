@@ -242,11 +242,14 @@ class LearnedPolicy:
         network_config: NetworkConfig | None = None,
         metadata: Any = None,
         device: str | torch.device = "cpu",
+        legal_move_masking: bool = False,
     ) -> None:
         if actor is not None and not isinstance(actor, ActorNetwork):
             raise TypeError("actor must be an ActorNetwork")
         if critic is not None and not isinstance(critic, CriticNetwork):
             raise TypeError("critic must be a CriticNetwork")
+        if not isinstance(legal_move_masking, bool):
+            raise ValueError("legal_move_masking must be a boolean")
         network_config = network_config or (
             actor.config if actor is not None else None
         ) or (
@@ -270,6 +273,7 @@ class LearnedPolicy:
             critic if critic is not None else CriticNetwork(network_config)
         )
         self.metadata = metadata
+        self.legal_move_masking = legal_move_masking
         self.device = resolve_device(device)
         self.actor.to(self.device)
         self.critic.to(self.device)
