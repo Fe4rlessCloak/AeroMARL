@@ -656,30 +656,30 @@ def test_checkpoint_rejects_unsupported_versions(tmp_path):
             load_checkpoint(bad_path)
 
 
-def test_legal_move_masking_checkpoint_round_trip_within_variant(tmp_path):
-    for variant in (False, True):
-        policy = make_policy(seed=31, legal_move_masking=variant)
-        metadata = make_metadata(
-            policy.env_config, legal_move_masking=variant
-        )
-        path = save_checkpoint(
-            tmp_path / f"variant_{variant}.pt", policy, metadata
-        )
+@pytest.mark.parametrize("variant", [False, True])
+def test_legal_move_masking_checkpoint_round_trip_within_variant(tmp_path, variant):
+    policy = make_policy(seed=31, legal_move_masking=variant)
+    metadata = make_metadata(
+        policy.env_config, legal_move_masking=variant
+    )
+    path = save_checkpoint(
+        tmp_path / f"variant_{variant}.pt", policy, metadata
+    )
 
-        loaded = load_checkpoint(
-            path, expected_legal_move_masking=variant
-        )
+    loaded = load_checkpoint(
+        path, expected_legal_move_masking=variant
+    )
 
-        assert loaded.legal_move_masking is variant
-        assert loaded.metadata.legal_move_masking is variant
-        assert loaded.metadata == metadata
-        batch = TrainingEnvAdapter(policy.env_config, num_envs=2).reset(
-            [1, 2]
-        )
-        assert torch.equal(
-            policy.deterministic_action_indices(batch.actor),
-            loaded.deterministic_action_indices(batch.actor),
-        )
+    assert loaded.legal_move_masking is variant
+    assert loaded.metadata.legal_move_masking is variant
+    assert loaded.metadata == metadata
+    batch = TrainingEnvAdapter(policy.env_config, num_envs=2).reset(
+        [1, 2]
+    )
+    assert torch.equal(
+        policy.deterministic_action_indices(batch.actor),
+        loaded.deterministic_action_indices(batch.actor),
+    )
 
 
 def test_legal_move_masking_mismatched_variant_load_fails_clearly(tmp_path):
@@ -720,41 +720,21 @@ def test_legal_move_masking_legacy_checkpoint_without_key_loads_unmasked(
     assert loaded.metadata.legal_move_masking is False
 
 
+@pytest.mark.parametrize("variant", [False, True])
 def test_legal_move_masking_load_rejects_training_config_disagreement(
-    tmp_path,
+    tmp_path, variant
 ):
-    masked = make_policy(seed=34, legal_move_masking=True)
-    masked_path = save_checkpoint(
-        tmp_path / "masked.pt",
-        masked,
-        make_metadata(masked.env_config, legal_move_masking=True),
-    )
-    payload = load_payload(masked_path)
-    payload["metadata"] = {
-        **payload["metadata"],
-        "training_config": {"legal_move_masking": False},
-    }
-    save_payload(tmp_path / "disagreeing.pt", payload)
+    policy = make_policy(seed=34, legal_move_masking=variant)
+    metadata = make_metadata(policy.env_config, legal_move_masking=variant)
+    path = save_checkpoint(tmp_path / "policy.pt", policy, metadata)
+    payload = load_payload(path)
+    payload["metadata"]["training_config"] = {"legal_move_masking": not variant}
+    save_payload(path, payload)
     with pytest.raises(CheckpointError, match="legal_move_masking"):
-        load_checkpoint(tmp_path / "disagreeing.pt")
-
-    plain = make_policy(seed=34)
-    plain_path = save_checkpoint(
-        tmp_path / "plain.pt",
-        plain,
-        make_metadata(plain.env_config, legal_move_masking=False),
-    )
-    payload = load_payload(plain_path)
-    payload["metadata"] = {
-        **payload["metadata"],
-        "training_config": {"legal_move_masking": True},
-    }
-    save_payload(tmp_path / "disagreeing_reverse.pt", payload)
-    with pytest.raises(CheckpointError, match="legal_move_masking"):
-        load_checkpoint(tmp_path / "disagreeing_reverse.pt")
+        load_checkpoint(path)
 
 
-def test_legal_move_masking_load_tolerates_legacy_missing_metadata_key(
+def test_load_rejects_missing_masking_tag_with_masked_training_config(
     tmp_path,
 ):
     policy = make_policy(seed=34)
@@ -769,10 +749,8 @@ def test_legal_move_masking_load_tolerates_legacy_missing_metadata_key(
     legacy_path = tmp_path / "legacy.pt"
     save_payload(legacy_path, payload)
 
-    loaded = load_checkpoint(legacy_path)
-
-    assert loaded.legal_move_masking is False
-    assert loaded.metadata.legal_move_masking is False
+    with pytest.raises(CheckpointError, match="legal_move_masking"):
+        load_checkpoint(legacy_path)
 
 
 def test_legal_move_masking_resolve_checkpoint_mismatch(tmp_path):
@@ -829,6 +807,23 @@ def test_save_checkpoint_rejects_metadata_variant_mismatch(tmp_path):
     )
     with pytest.raises(CheckpointError, match="legal_move_masking"):
         save_checkpoint(tmp_path / "bad2.pt", policy, clashing_metadata)
+
+
+@pytest.mark.parametrize("variant,stored", [(False, 0), (True, 1)])
+def test_integer_training_masking_tag_rejected_on_save_and_load(
+    tmp_path, variant, stored
+):
+    policy = make_policy(seed=37, legal_move_masking=variant)
+    config = {"legal_move_masking": stored}
+    metadata = make_metadata(policy.env_config, legal_move_masking=variant)
+    path = save_checkpoint(tmp_path / "policy.pt", policy, metadata)
+    payload = load_payload(path)
+    payload["metadata"]["training_config"] = config
+    save_payload(path, payload)
+    with pytest.raises(CheckpointError, match="legal_move_masking"):
+        load_checkpoint(path)
+    with pytest.raises(CheckpointError, match="legal_move_masking"):
+        save_checkpoint(path, policy, payload["metadata"])
 
 
 def test_legal_move_masking_metadata_and_policy_reject_non_bool():

@@ -36,7 +36,7 @@ EXPECTED_DIFFS = {
         "normalize_advantages": True,
         "separate_grad_clipping": True,
     },
-    # Issue #25 out-of-contract side experiment: P1 ego + legal-move masking.
+    # Originally outside the contract (#25); now opt-in under ADR-0003, default off.
     "p1_masked.yaml": {
         "actor_architecture": "ego",
         "legal_move_masking": True,

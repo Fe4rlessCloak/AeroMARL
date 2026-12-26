@@ -308,9 +308,10 @@ After those runs, spec #25 added legal-move masking as an **opt-in** variant
 only — `legal_move_masking: true` (`--legal-move-masking`), default **off** —
 recorded formally in [`docs/adr/0003-legal-move-masking.md`](adr/0003-legal-move-masking.md),
 which supersedes only ADR-0002's "no action masking" clause. The committed
-defaults in `configs/training_default.yaml` are unchanged (the field is absent,
-so the `TrainingConfig` default `false` applies) and the unmasked P1 policy
-remains the default; the masked example configuration is
+defaults in `configs/training_default.yaml` are unchanged: the legacy actor
+with masking off (the omitted field defaults to `false` in `TrainingConfig`).
+Unmasked P1 is the accepted campaign candidate and the incumbent for #25.
+The masked example configuration is
 `configs/experiments/p1_masked.yaml` (ego actor, otherwise identical to the P1
 configuration). When masking is enabled, moves illegal in the drone's current
 sensor window — a visible wall, a visible occupied cell, or outside the map —

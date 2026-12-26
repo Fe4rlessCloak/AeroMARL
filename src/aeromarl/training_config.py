@@ -326,7 +326,8 @@ def add_training_arguments(
         action=argparse.BooleanOptionalAction,
         default=None,
         help="exclude moves illegal in the current sensor window "
-        "(out-of-contract side experiment, spec #25)",
+        "(originally outside the contract in #25; approved by ADR-0003 "
+        "as an opt-in variant, default off)",
     )
     return parser
 

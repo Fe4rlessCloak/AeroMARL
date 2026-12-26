@@ -38,6 +38,16 @@ CRITIC_CHANNEL_SURVIVOR_UNFOUND = 4
 CRITIC_CHANNEL_SURVIVOR_FOUND = 5
 CRITIC_CHANNELS = 6
 
+# Neighbor cells in the 7x7 sensor window (center (3, 3)), in DRONE_ACTIONS
+# order: up, down, left, right (see env.DRONE_ACTIONS).
+MOVEMENT_NEIGHBOR_POSITIONS = ((2, 3), (4, 3), (3, 2), (3, 4))
+
+
+def movement_neighbor_indices(device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return sensor row and column indices in movement action order."""
+    rows, cols = zip(*MOVEMENT_NEIGHBOR_POSITIONS)
+    return torch.tensor(rows, device=device), torch.tensor(cols, device=device)
+
 
 @dataclass(frozen=True)
 class ActorEncoding:

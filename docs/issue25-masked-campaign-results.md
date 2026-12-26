@@ -1,6 +1,6 @@
 # Issue #25 masked campaign — Part F verdict vs P1 (ticket #30)
 
-Side experiment (out-of-contract): P1 + legal-move masking (`p1_masked`)
+Originally an out-of-contract side experiment, now approved as an opt-in variant under ADR-0003: P1 + legal-move masking (`p1_masked`)
 vs the existing P1 incumbent (`p1_ego`), judged by the existing Part F
 aggregation/acceptance machinery (`scripts/aggregate_campaign.py`, scoring
 and acceptance delegated solely to `scripts/overnight.py`).
@@ -27,10 +27,11 @@ visible occupied cells, or out of the map, so one major collision source
 is removed by design rather than learned away. Detection/coverage (and
 completion) gains are the effect of consistent legality information —
 the same legality the Baseline explorer's planner has by construction —
-not learned collision avoidance. This variant is out-of-contract with
-respect to ADR-0002 ("no action masking") and the Part 2 specification:
-it does not supersede either, and all committed defaults, the unmasked
-P1 results, and the contract-clean headline numbers are unchanged.
+not learned collision avoidance. The campaign ran outside the original
+Part 2 specification and ADR-0002. [ADR-0003](adr/0003-legal-move-masking.md)
+subsequently superseded only ADR-0002's “no action masking” clause to
+permit this opt-in variant. Committed defaults, unmasked P1 results and
+headline numbers are unchanged.
 
 ## Per-preset results (masked vs P1 incumbent, validation split only)
 
@@ -138,9 +139,9 @@ column above, worst-preset deficit 0.3220 (hard_large), total deficit
   settings (no masking field; masking off by default).
 - Validation (every run, both campaigns): seeds 5000–5029, 30 scenarios
   per run, best-validation checkpoint per each log's own selection
-  record. **Validation split only:** no test-split scenarios were
-  evaluated for this experiment and no test-split numbers are reported
-  anywhere in this package.
+  record. **Validation campaign only:** this campaign used no test
+  scenarios. The test results below come from a subsequent one-time final
+  evaluation of frozen checkpoints.
 - `default_seed1` rerun disclosure: the first masked `default_seed1`
   attempt was interrupted by a server restart. Its (empty) log is
   retained in the campaign directory as
