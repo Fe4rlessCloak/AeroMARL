@@ -111,8 +111,13 @@ def run_learned_playback(
     output_path: Path | str | None = None,
     results_dir: Path | str = DEFAULT_PLAYBACK_RESULTS_DIR,
     fps: float = DEFAULT_FPS,
+    expected_legal_move_masking: bool | None = None,
 ) -> LearnedPlaybackResult:
-    """Run greedy learned-policy playback and write GIF plus metrics JSON."""
+    """Run greedy learned-policy playback and write GIF plus metrics JSON.
+
+    ``expected_legal_move_masking``, when given, is forwarded to checkpoint
+    resolution so a mismatched-variant checkpoint fails before any playback.
+    """
 
     config = preset_config(preset)
     resolved_seed = _validate_seed(seed)
@@ -121,6 +126,7 @@ def run_learned_playback(
         preset=preset,
         config=config,
         device=device,
+        expected_legal_move_masking=expected_legal_move_masking,
     )
     metadata = policy.metadata
 

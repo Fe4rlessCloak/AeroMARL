@@ -720,6 +720,61 @@ def test_legal_move_masking_legacy_checkpoint_without_key_loads_unmasked(
     assert loaded.metadata.legal_move_masking is False
 
 
+def test_legal_move_masking_load_rejects_training_config_disagreement(
+    tmp_path,
+):
+    masked = make_policy(seed=34, legal_move_masking=True)
+    masked_path = save_checkpoint(
+        tmp_path / "masked.pt",
+        masked,
+        make_metadata(masked.env_config, legal_move_masking=True),
+    )
+    payload = load_payload(masked_path)
+    payload["metadata"] = {
+        **payload["metadata"],
+        "training_config": {"legal_move_masking": False},
+    }
+    save_payload(tmp_path / "disagreeing.pt", payload)
+    with pytest.raises(CheckpointError, match="legal_move_masking"):
+        load_checkpoint(tmp_path / "disagreeing.pt")
+
+    plain = make_policy(seed=34)
+    plain_path = save_checkpoint(
+        tmp_path / "plain.pt",
+        plain,
+        make_metadata(plain.env_config, legal_move_masking=False),
+    )
+    payload = load_payload(plain_path)
+    payload["metadata"] = {
+        **payload["metadata"],
+        "training_config": {"legal_move_masking": True},
+    }
+    save_payload(tmp_path / "disagreeing_reverse.pt", payload)
+    with pytest.raises(CheckpointError, match="legal_move_masking"):
+        load_checkpoint(tmp_path / "disagreeing_reverse.pt")
+
+
+def test_legal_move_masking_load_tolerates_legacy_missing_metadata_key(
+    tmp_path,
+):
+    policy = make_policy(seed=34)
+    path = save_checkpoint(
+        tmp_path / "policy.pt", policy, make_metadata(policy.env_config)
+    )
+    payload = load_payload(path)
+    legacy_metadata = dict(payload["metadata"])
+    legacy_metadata.pop("legal_move_masking")
+    legacy_metadata["training_config"] = {"legal_move_masking": True}
+    payload["metadata"] = legacy_metadata
+    legacy_path = tmp_path / "legacy.pt"
+    save_payload(legacy_path, payload)
+
+    loaded = load_checkpoint(legacy_path)
+
+    assert loaded.legal_move_masking is False
+    assert loaded.metadata.legal_move_masking is False
+
+
 def test_legal_move_masking_resolve_checkpoint_mismatch(tmp_path):
     policy = make_policy(seed=35, legal_move_masking=True)
     config = policy.env_config

@@ -106,6 +106,24 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _load_benchmark_checkpoint(
+    checkpoint_path: Path,
+    *,
+    preset: str,
+    training_config: TrainingConfig,
+    device: torch.device,
+):
+    """Load a benchmark checkpoint, requiring the configured masking variant."""
+
+    return load_checkpoint(
+        checkpoint_path,
+        device=device,
+        expected_preset=preset,
+        expected_config=preset_config(preset),
+        expected_legal_move_masking=training_config.legal_move_masking,
+    )
+
+
 def _project_budget(
     budget: int,
     steps_per_second: float,
@@ -204,11 +222,11 @@ def main(argv: list[str] | None = None) -> int:
         train_steps = train_result.environment_steps
         steps_per_second = train_steps / train_wall
 
-        policy = load_checkpoint(
+        policy = _load_benchmark_checkpoint(
             train_result.checkpoint_path,
+            preset=preset,
+            training_config=benchmark_config,
             device=resolved_device,
-            expected_preset=preset,
-            expected_config=preset_config(preset),
         )
         validation_start = time.perf_counter()
         validation_result = evaluate_policy(
