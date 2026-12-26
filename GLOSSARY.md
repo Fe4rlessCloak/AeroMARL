@@ -65,6 +65,15 @@ An open cell that a drone has already seen and that shares an edge with a cell t
 **Collision**:
 A move attempt that is cancelled because the drone tries to enter a wall or leave the map, tries to enter a cell currently occupied by another drone, or tries to enter the same empty cell as another drone. Choosing stay is never a collision.
 
+**Legal move**:
+A move up, down, left, or right whose target cell, judged from the drone's current sensor window, is inside the map, is not a visible wall, and is not visibly occupied by another drone. Stay is always a legal move. A move that is not legal is a masked-illegal move under legal-move masking. Mask-legality is judged for one drone at a time from its own sensor window, so a simultaneous same-target move can be mask-legal yet still be a Collision.
+
+**Legal-move masking**:
+The opt-in policy setting (`legal_move_masking`, default off) that excludes masked-illegal moves — moves into a visible wall, a visible occupied cell, or outside the map, judged only from the drone's current sensor window — consistently in rollout sampling, PPO updates, and greedy action selection. Cells beyond the sensor window are never masked, stay is never masked, and the environment is unchanged: masking changes only which actions the policy can select, not collision semantics or rewards.
+
+**Masked variant**:
+A learned policy with legal-move masking enabled (for example `p1_masked`, the P1 policy plus masking), as opposed to the default unmasked policy. Masked checkpoints are variant-tagged and loading with a mismatched variant fails, so the masked variant cannot be silently interchanged with the unmasked policy.
+
 ### Search strategy and scoring
 
 **Baseline explorer**:

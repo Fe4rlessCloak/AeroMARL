@@ -40,7 +40,7 @@ Slide-by-slide presentation content with bullets and speaker notes, based on the
 - One shared feedforward CNN **actor** applied to every drone's local observation
 - Separate **centralized critic** estimates one scalar `V(global state)` during training only
 - **CTDE:** centralized training with global critic; decentralized execution with local actor only
-- Raw Part 1 team reward, no reward shaping, no action masking
+- Raw Part 1 team reward, no reward shaping, no action masking in these recorded runs / by default (opt-in masked variant only, per `docs/adr/0003-legal-move-masking.md`)
 - PPO: clipped surrogate loss (`eps = 0.2`), value loss, entropy bonus (`0.01`), gradient clipping (`0.5`)
 - GAE: discount `0.99`, lambda `0.95`; truncation bootstraps from critic value
 - 300,000 environment steps per seed, 8 parallel envs × 64 rollout steps = 512 transitions per update
@@ -79,7 +79,7 @@ Slide-by-slide presentation content with bullets and speaker notes, based on the
 - Checkpoints store weights + architecture + environment/training config + preset + seed + code commit + device + steps + wall clock
 - Loading validates compatibility and fails clearly on mismatch; device transfer at load time
 
-**Speaker notes:** No recurrence is used because each drone's private memory already records its observed map. No action mask is used, so the policy can still collide and must learn to avoid the collision penalty. Reproducibility is built in through explicit Python/NumPy/PyTorch seeds and checkpoint metadata.
+**Speaker notes:** No recurrence is used because each drone's private memory already records its observed map. No action mask is used in these recorded runs / by default, so the policy can still collide and must learn to avoid the collision penalty; the later opt-in masked variant (`legal_move_masking`, default off, ADR-0003) is variant-tagged in checkpoint metadata so it cannot be silently interchanged with the unmasked policy. Reproducibility is built in through explicit Python/NumPy/PyTorch seeds and checkpoint metadata.
 
 ---
 
@@ -264,7 +264,7 @@ Recorded host: RTX 4060 Ti 16 GB (15.6 GiB), `torch 2.16.0+cu132`, CUDA 13.2.
 - **Mission efficiency conditional:** only completed missions included; excluded counts differ hugely across methods; `hard_large` seed 0 is `n/a`, aggregate uses 2 finite seeds (3 completed episodes total across 300)
 - **No test leakage:** no test tuning or selection; test seeds untouched; 100 scenarios per preset with high episode variance, descriptive stats only (no significance tests)
 - **Budget chosen from throughput, not convergence:** 300k steps; validation curves still changing at end; harder presets under-trained
-- **Scope:** one policy per preset, no communication/shared memory, no recurrent planning, no action masking, no algorithm/architecture ablation or hyperparameter sweep; one GPU host for timing
+- **Scope:** one policy per preset, no communication/shared memory, no recurrent planning, no action masking in these recorded runs / by default (opt-in masked variant only, per ADR-0003), no algorithm/architecture ablation or hyperparameter sweep; one GPU host for timing
 
 **Speaker notes:** The most important lessons are honesty about the negative result and the distinction between validation selection and held-out performance. We deliberately avoided tuning on test scenarios, so the held-out tables are a fair estimate for these selected checkpoints. Three seeds and conditional mission efficiency are the main statistical caveats.
 
@@ -286,6 +286,6 @@ Recorded host: RTX 4060 Ti 16 GB (15.6 GiB), `torch 2.16.0+cu132`, CUDA 13.2.
 - Train (CUDA): `uv run python scripts/train.py --config configs/training_default.yaml --preset default --seed 0 --device cuda --results-dir results/train_default_seed_0`
 - Evaluate: `uv run python scripts/run_final_evaluation.py --results-dir results --output-dir results/final_evaluation --device cpu --scenario-count 100`
 - Playback: `uv run python scripts/run_learned_playback.py --checkpoint results/train_default_seed_0/checkpoint.pt --preset default --seed 10000`
-- Full commands, artifacts, RL primer, report, and ADRs: `README.md`, `docs/rl-primer.md`, `docs/part-2-report.md`, `docs/adr/0002-mappo-pytorch.md`
+- Full commands, artifacts, RL primer, report, and ADRs: `README.md`, `docs/rl-primer.md`, `docs/part-2-report.md`, `docs/adr/0002-mappo-pytorch.md`, `docs/adr/0003-legal-move-masking.md` (opt-in masked variant; headline unmasked results unchanged)
 
 **Speaker notes:** Close by emphasizing that all parts of the Part 2 spec are implemented and reproducible on the documented hardware, while the recorded experiment gives a clear, honest baseline-vs-learned comparison: learning works at the optimization level and reduces collisions, but the hand-written explorer remains substantially better at finding survivors, especially on the harder presets.
