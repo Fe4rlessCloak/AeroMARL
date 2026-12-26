@@ -1,5 +1,6 @@
-# P1 ego actor + legal-move masking (issue #25 side experiment, out of
-# contract vs ADR-0002). Changes vs p1_ego.yaml: actor stays ego, masking on.
+# P1 ego + legal-move masking. Issue #25 began outside the original contract;
+# ADR-0003 approved this opt-in variant. Masking remains off by default.
+# Only legal_move_masking differs from p1_ego.yaml.
 preset: default
 seed: 0
 total_environment_steps: 300000

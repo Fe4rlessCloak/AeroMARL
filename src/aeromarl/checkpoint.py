@@ -266,17 +266,7 @@ def save_checkpoint(
             f"{resolved_metadata.legal_move_masking!r} does not match "
             f"policy legal_move_masking={policy.legal_move_masking!r}"
         )
-    training_config = resolved_metadata.training_config
-    if training_config is not None and "legal_move_masking" in training_config:
-        if training_config["legal_move_masking"] != (
-            resolved_metadata.legal_move_masking
-        ):
-            raise CheckpointError(
-                "checkpoint metadata legal_move_masking="
-                f"{resolved_metadata.legal_move_masking!r} does not match "
-                "training_config legal_move_masking="
-                f"{training_config['legal_move_masking']!r}"
-            )
+    _validate_training_config_legal_move_masking_agreement(resolved_metadata)
     payload = {
         "format": CHECKPOINT_FORMAT,
         "format_version": CHECKPOINT_VERSION,
@@ -354,19 +344,10 @@ def _validate_expected_legal_move_masking(
 
 
 def _validate_training_config_legal_move_masking_agreement(
-    metadata: CheckpointMetadata, raw_metadata: Any
+    metadata: CheckpointMetadata,
 ) -> None:
-    """Fail when stored metadata and training_config disagree on masking.
+    """Check embedded settings against the resolved tag (legacy default False)."""
 
-    Cross-validation applies only when both the raw payload metadata and
-    the embedded training_config carry ``legal_move_masking``; legacy
-    payloads missing the metadata key keep the default-False tolerance.
-    """
-
-    if not isinstance(raw_metadata, Mapping):
-        return
-    if "legal_move_masking" not in raw_metadata:
-        return
     training_config = metadata.training_config
     if training_config is None or "legal_move_masking" not in training_config:
         return
@@ -592,9 +573,7 @@ def load_checkpoint(
         raise CheckpointError(
             f"invalid checkpoint metadata: {error}"
         ) from error
-    _validate_training_config_legal_move_masking_agreement(
-        metadata, payload["metadata"]
-    )
+    _validate_training_config_legal_move_masking_agreement(metadata)
 
     if expected_preset is not None:
         if not isinstance(expected_preset, str):

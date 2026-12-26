@@ -4,7 +4,7 @@
 
 **Status:** Accepted. Supersedes ADR-0002 in part — only its "no action masking" clause. All other parts of [ADR-0002](0002-mappo-pytorch.md) remain in force.
 
-Legal-move masking is permitted as an opt-in, default-off variant of the learned policy (`legal_move_masking`). The unmasked, contract-clean P1 policy remains the default, and all prior results are unchanged.
+Legal-move masking is permitted as an opt-in, default-off variant of the learned policy (`legal_move_masking`). Unmasked P1 is the accepted campaign candidate and the incumbent for this comparison. The committed defaults (legacy actor, `legal_move_masking: false`) and all prior results are unchanged.
 
 ## Context
 
@@ -34,7 +34,7 @@ Collision-frequency reduction is partly attributable to the mask by construction
 
 - **Supersession scope:** ADR-0002 is superseded in part only. Its "no action masking" clause (Decision, Algorithm bullet) no longer applies to the opt-in masked variant. Everything else in ADR-0002 — MAPPO-style parameter-sharing PPO with a centralized critic, no reward shaping, no recurrent layers in the default contract, and the rest of the Part 2 method — remains in force.
 - **Opt-in variant:** Masking is permitted only as the opt-in variant `legal_move_masking`, default OFF, using the sensor-window-only definition above. The masked variant is configured by `configs/experiments/p1_masked.yaml` (`legal_move_masking: true`).
-- **Default unchanged:** The unmasked contract-clean P1 policy remains the default. [`configs/training_default.yaml`](../../configs/training_default.yaml) and the other committed defaults are unchanged, unmasked behaviour is unchanged, and all prior results — including the headline unmasked P1 and Part 2 numbers — are unchanged.
+- **Default unchanged:** The default actor remains `legacy`, with masking off. [`configs/training_default.yaml`](../../configs/training_default.yaml) and the other committed defaults are unchanged, unmasked behaviour is unchanged, and all prior results — including the unmasked P1 candidate and headline Part 2 numbers — are unchanged.
 - **Checkpoint tagging:** Masked checkpoints are variant-tagged in their metadata (`legal_move_masking`), and loading with a mismatched variant fails clearly, so masked and unmasked policies cannot be silently interchanged.
 
 ## Consequences

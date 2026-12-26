@@ -1,12 +1,14 @@
 # AeroMARL viva presentation slides (plain-language outline)
 
-This markdown is a faithful plain outline of the committed deck `docs/viva-presentation-slides.pptx` (16 slides, 16:9), rewritten for ticket #36. The pptx is the deck; this file follows it slide by slide — visible text first, then the visual, then the speaker notes exactly as stored in the pptx.
+> **Frozen viva artifact:** `docs/viva-presentation-slides.pptx` is the original presentation. This Markdown outline includes post-freeze ADR-0003 annotations and source clarifications that do not appear in the deck.
+
+The outline follows the 16 slides (16:9) from ticket #36: visible text, visual, then speaker notes.
 
 ## Assets and sources
 
 - GIF 1 (slides 3): `docs/viva-slides-assets/baseline-episode-16x16-frontier.gif` — a real Baseline episode rendered with the repo runner/render pattern (`AeroMARLEnv` + `BaselineExplorer` + `render_gif`, frontier overlay on, 7 fps): 16×16 map, wall density 0.15, **2 drones, 4 survivors, sensor radius 2** (5×5 window), step limit 200, seed 85 → 88 steps, 4/4 survivors found, coverage 100%, 1 collision, 89 frames. It is labelled **default-like, not the exact default preset**: scanning true-default seeds 0–599 found no episode of 80–199 steps (episodes finish by about 62 steps or run to the 200 cap), so the smaller sensor and the 2-drone/4-survivor counts were chosen for a clean, watchable long search. The slide caption and speaker notes say this openly.
 - GIF 2 (slide 6): `docs/viva-slides-assets/baseline-episode-hard-large-frontier.gif` — same rendering pattern, `hard_large` preset (24×24, wall density 0.20, 4 drones, 6 survivors, sensor radius 2, step limit 150), seed 99 → 101 steps, 6/6 found, coverage 96.3%, 8 collisions, 102 frames.
-- Chart 1 (slide 10, campaign validation detection on `hard_large` + 78.9% baseline target), chart 2 (slide 12, held-out test detection: baseline vs legacy learned vs P1 candidate) and chart 3 (slide 13, `hard_large` completion, validation + test-derived): generated with matplotlib from the tables in `docs/semester-project-report.md` (§3.3 campaign recorded in issues #22/#23; §5 held-out tables and §5.5 P1 candidate; §5.3/§6.3 excluded counts for test-derived completion). Each chart carries its own source note. No figures were invented: P1 is labelled an accepted **candidate, not the documented default** everywhere, and no P1 test completion figure is shown because none is published.
+- Chart 1 (slide 10, campaign validation detection on `hard_large` + 78.9% baseline target), chart 2 (slide 12, held-out test detection: baseline vs legacy learned vs P1 candidate) and chart 3 (slide 13, `hard_large` completion, validation + test-derived): generated with matplotlib from the tables in `docs/semester-project-report.md` (§3.3 campaign recorded in issues #22/#23; §5 held-out tables and §5.5 P1 candidate; §5.3/§6.3 excluded counts for test-derived completion). Each chart carries its own source note. No figures were invented: P1 is labelled an accepted **candidate, not the documented default** everywhere, and no P1 test completion figure is shown because issue #23 did not publish one before the presentation freeze.
 - Numbers source for everything else: `docs/semester-project-report.md`, with Part 1 facts from `docs/specs/part-1-world-and-baseline.md` and `configs/default.yaml`.
 - Side-experiment numbers (slide 14) are validation-split, legacy-architecture figures recorded in issue #22 Part C / restated in #23, labelled out-of-contract on the slide with the collision caveat.
 
@@ -217,7 +219,7 @@ This markdown is a faithful plain outline of the committed deck `docs/viva-prese
 
 **Visual:** embedded chart `docs/viva-slides-assets/chart-hard-large-completion-gap.png`.
 
-**Speaker notes:** Two likely causes, stated plainly. One: the learned rule-book reacts step-by-step, while the planner works out a whole route to the frontier — on a big map reacting wastes steps. Two: snapshots are picked by survivors-found first, so a snapshot can win while rarely finishing. No P1 test completion figure is published, so the chart shows none — the validation bars on the left already show the gap honestly.
+**Speaker notes:** Two likely causes, stated plainly. One: the learned rule-book reacts step-by-step, while the planner works out a whole route to the frontier — on a big map reacting wastes steps. Two: snapshots are picked by survivors-found first, so a snapshot can win while rarely finishing. Issue #23 did not publish P1 test completion at the presentation freeze, so the original chart shows none — the validation bars on the left already show the gap honestly.
 
 ---
 

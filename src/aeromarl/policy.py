@@ -28,10 +28,10 @@ from aeromarl.encoding import (
     MAX_MAP_SIZE,
     MAX_SENSOR_WINDOW,
     ObservationEncoder,
+    movement_neighbor_indices,
 )
 from aeromarl.env import CELL_UNKNOWN, DRONE_ACTIONS
 from aeromarl.networks import (
-    MOVEMENT_NEIGHBOR_POSITIONS,
     ActorNetwork,
     CriticNetwork,
     NetworkConfig,
@@ -60,14 +60,7 @@ def _illegal_move_mask(sensor: torch.Tensor) -> torch.Tensor:
             "sensor must have shape (..., 4, 7, 7) for the fixed actor "
             "sensor encoding"
         )
-    rows = torch.tensor(
-        [row for row, _col in MOVEMENT_NEIGHBOR_POSITIONS],
-        device=sensor.device,
-    )
-    cols = torch.tensor(
-        [col for _row, col in MOVEMENT_NEIGHBOR_POSITIONS],
-        device=sensor.device,
-    )
+    rows, cols = movement_neighbor_indices(sensor.device)
     valid = sensor[..., ACTOR_SENSOR_CHANNEL_VALID, rows, cols] > 0.5
     wall = sensor[..., ACTOR_SENSOR_CHANNEL_WALL, rows, cols] > 0.5
     other_drone = sensor[

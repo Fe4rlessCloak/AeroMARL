@@ -163,7 +163,7 @@ What each variant taught us, in plain words:
 
 ## 10. Results: honest headline, labelled candidate, and the weak spot
 
-On the final-exam maps (100 per preset), the **legacy documented-default learned policy is the HEADLINE result** — it is the documented default, so its numbers lead. The **P1 ego candidate is reported second and labelled**: it is **not the documented default**, and adopting it would be a separate decision. P1's test figures cover detection and coverage only — no P1 test completion figure was published, so none is shown or invented anywhere in this document.
+On the final-exam maps (100 per preset), the **legacy documented-default learned policy is the HEADLINE result** — it is the documented default, so its numbers lead. The **P1 ego candidate is reported second and labelled**: it is **not the documented default**, and adopting it would be a separate decision. P1's test figures cover detection and coverage only — issue #23 published no P1 test completion figure, so none is shown or invented anywhere in this document.
 
 ![Held-out test detection: baseline vs legacy headline vs P1 candidate](viva-preparation-assets/test-detection-baseline-legacy-p1.png)
 
@@ -202,7 +202,7 @@ Other honest limits: only three training seeds per preset (so averages are coars
 
 ## 11. Side experiment (out-of-contract): crossing out illegal buttons
 
-One clearly labelled **out-of-contract side experiment** sits *outside* the rules of Parts 1–2. The contract forbids **action masking** — crossing out illegal buttons (into known walls, off the map, or into occupied cells) before the policy chooses. Everything in Sections 9–10 obeyed that contract; this section did not, and is a side experiment only, not a headline result.
+One clearly labelled **out-of-contract side experiment** ran *outside* the original rules of Parts 1–2. That contract forbade **action masking** — crossing out illegal buttons (into known walls, off the map, or into occupied cells) before the policy chooses. Everything in Sections 9–10 obeyed that contract; this side experiment did not. ADR-0003 later permitted consistent legal-move masking as an opt-in variant. The headline results are unchanged.
 
 The historical comparison (mock-exam maps, older **legacy** architecture — before P1 existed):
 
@@ -221,7 +221,7 @@ Say the caveats in the same breath, every time:
 
 Highest value first. Each item says plainly whether it needs a formal spec change first — anything marked **needs approval** changes the Part 2 contract and must not be smuggled in.
 
-1. **Consistent legal-move masking** (cross out illegal buttons the same way in practice, updates, and acting) — **needs approval.** Highest value *if* formally approved, because the Baseline explorer already gets one-step legality for free (Section 13, question 10).
+1. **Consistent legal-move masking** (cross out illegal buttons the same way in practice, updates, and acting) — **approved as opt-in only (ADR-0003), default off.** Ranked first in #23 because the Baseline explorer already gets one-step legality for free (Section 13, question 10).
 2. **Cheap memory first** — tell the drone where it just came from and which cells it visited recently — **needs approval.** This attacks P2-style back-and-forth oscillation for little cost.
 3. **A remembering brain afterwards** (a GRU recurrent actor — a policy that carries a memory of visit order over time) — **needs approval**, and only after item 2, not instead of it.
 4. **Learn by copying first** (imitation pretraining: practise copying the Baseline explorer on practice maps, then fine-tune with RL; never call the explorer when acting) — **needs approval.**
@@ -269,7 +269,7 @@ It was never used for training, tuning, or choosing snapshots — that part is s
 
 **Q10. Isn't it unfair that the baseline never walks into known walls, while your policy must learn that? (Masking parity — say this word for word if challenged.)**
 
-"The Baseline explorer's planner only steps on known-open cells, so one-step legality is already implicit for it — it never has to learn not to walk into a wall it knows about. The learned policy is forbidden that same legality and must learn it from collision penalties. Masking parity would only give the learned policy the same one-step legality the baseline already gets by construction; it would not give it extra map knowledge, a shared map, or the baseline's planner. And any collision reduction under masking is partly by construction, because illegal moves are crossed out."
+"The Baseline explorer's planner only steps on known-open cells, so one-step legality is already implicit for it — it never has to learn not to walk into a wall it knows about. Under the original contract, the learned policy was denied that same legality and had to learn it from collision penalties. Masking parity would only give the learned policy the same one-step legality the baseline already gets by construction; it would not give it extra map knowledge, a shared map, or the baseline's planner. And any collision reduction under masking is partly by construction, because illegal moves are crossed out."
 
 Then stop. If pressed on the side experiment: it is out of contract, on the legacy architecture, and mixes confounds (Section 11) — cite 36.3% → 63.1% only with those labels attached.
 
@@ -293,7 +293,7 @@ Then stop. If pressed on the side experiment: it is out of contract, on the lega
 | **PPO** | Our training method; its clipping caps each update so the brain changes only in small steps. |
 | **Checkpoint selection** | Keeping the saved brain snapshot with the best mock-exam result, by a fixed order (detection, then coverage, then speed). |
 | **Greedy** | Always pressing the highest-scored button. How policies play during validation, test, and playback. |
-| **Masking** | Crossing out illegal buttons before choosing. Forbidden by our contract; only in the labelled side experiment. |
+| **Masking** | Crossing out illegal buttons before choosing. Forbidden under the original contract; opt-in only under ADR-0003, default off. |
 | **Egocentric crop (P1)** | A 15×15 close-up centred on the drone, cut from its own notebook and given to the actor. |
 | **Detection / coverage / completion** | Share of survivors found / share of open cells seen / finishing a mission with everyone found. |
 | **Held-out test** | Final-exam maps (seeds 10000–10099) never used for training or selection; historically evaluated, disclosed. |
