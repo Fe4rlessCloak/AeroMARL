@@ -1,12 +1,14 @@
 # AeroMARL viva presentation slides (plain-language outline)
 
-This markdown is a faithful plain outline of the committed deck `docs/viva-presentation-slides.pptx` (16 slides, 16:9), rewritten for ticket #36. The pptx is the deck; this file follows it slide by slide — visible text first, then the visual, then the speaker notes exactly as stored in the pptx.
+> **Frozen viva artifact:** `docs/viva-presentation-slides.pptx` is the original presentation. This Markdown outline includes post-freeze ADR-0003 annotations and source clarifications that do not appear in the deck.
+
+The outline follows the 16 slides (16:9) from ticket #36: visible text, visual, then speaker notes.
 
 ## Assets and sources
 
 - GIF 1 (slides 3): `docs/viva-slides-assets/baseline-episode-16x16-frontier.gif` — a real Baseline episode rendered with the repo runner/render pattern (`AeroMARLEnv` + `BaselineExplorer` + `render_gif`, frontier overlay on, 7 fps): 16×16 map, wall density 0.15, **2 drones, 4 survivors, sensor radius 2** (5×5 window), step limit 200, seed 85 → 88 steps, 4/4 survivors found, coverage 100%, 1 collision, 89 frames. It is labelled **default-like, not the exact default preset**: scanning true-default seeds 0–599 found no episode of 80–199 steps (episodes finish by about 62 steps or run to the 200 cap), so the smaller sensor and the 2-drone/4-survivor counts were chosen for a clean, watchable long search. The slide caption and speaker notes say this openly.
 - GIF 2 (slide 6): `docs/viva-slides-assets/baseline-episode-hard-large-frontier.gif` — same rendering pattern, `hard_large` preset (24×24, wall density 0.20, 4 drones, 6 survivors, sensor radius 2, step limit 150), seed 99 → 101 steps, 6/6 found, coverage 96.3%, 8 collisions, 102 frames.
-- Chart 1 (slide 10, campaign validation detection on `hard_large` + 78.9% baseline target), chart 2 (slide 12, held-out test detection: baseline vs legacy learned vs P1 candidate) and chart 3 (slide 13, `hard_large` completion, validation + test-derived): generated with matplotlib from the tables in `docs/semester-project-report.md` (§3.3 campaign recorded in issues #22/#23; §5 held-out tables and §5.5 P1 candidate; §5.3/§6.3 excluded counts for test-derived completion). Each chart carries its own source note. No figures were invented: P1 is labelled an accepted **candidate, not the documented default** everywhere, and no P1 test completion figure is shown because none is published.
+- Chart 1 (slide 10, campaign validation detection on `hard_large` + 78.9% baseline target), chart 2 (slide 12, held-out test detection: baseline vs legacy learned vs P1 candidate) and chart 3 (slide 13, `hard_large` completion, validation + test-derived): generated with matplotlib from the tables in `docs/semester-project-report.md` (§3.3 campaign recorded in issues #22/#23; §5 held-out tables and §5.5 P1 candidate; §5.3/§6.3 excluded counts for test-derived completion). Each chart carries its own source note. No figures were invented: P1 is labelled an accepted **candidate, not the documented default** everywhere, and no P1 test completion figure is shown because issue #23 did not publish one before the presentation freeze.
 - Numbers source for everything else: `docs/semester-project-report.md`, with Part 1 facts from `docs/specs/part-1-world-and-baseline.md` and `configs/default.yaml`.
 - Side-experiment numbers (slide 14) are validation-split, legacy-architecture figures recorded in issue #22 Part C / restated in #23, labelled out-of-contract on the slide with the collision caveat.
 
@@ -134,7 +136,7 @@ This markdown is a faithful plain outline of the committed deck `docs/viva-prese
 - •  Policy = the learned rule-book: turns what a drone sees into its next move.
 - •  Reward = points for good behaviour: +10 survivor, +0.1 new square, −0.01 per step, −0.5 bump.
 - •  Reinforcement learning = learning from rewards: try moves, collect points, keep what worked better.
-- •  The headline runs got no extra tweaks and no crossing out of illegal buttons.
+- •  The headline runs got no extra tweaks and no crossing out of illegal buttons in these recorded runs / by default (opt-in masked variant only, per `docs/adr/0003-legal-move-masking.md`).
 - SEE / notebook + sensor
 - →
 - ACT / pick a move
@@ -147,7 +149,7 @@ This markdown is a faithful plain outline of the committed deck `docs/viva-prese
 
 **Visual:** five-box training-loop diagram at the bottom — SEE → ACT → POINTS → LEARN → REPEAT (in the slide text below).
 
-**Speaker notes:** The formal method is MAPPO-style PPO: every drone shares one rule-book, and a coach (the critic) that only exists during training estimates how good a situation is. At test time there is no coach and no planner — each drone runs the rule-book on its own notebook. Masking parity, if asked: crossing out illegal buttons would only give the learner the one-step legality the planner already gets by construction, never extra map knowledge.
+**Speaker notes:** The formal method is MAPPO-style PPO: every drone shares one rule-book, and a coach (the critic) that only exists during training estimates how good a situation is. At test time there is no coach and no planner — each drone runs the rule-book on its own notebook. In these recorded runs / by default no action mask is used, so the policy can still collide and must learn to avoid the bump penalty; the later opt-in masked variant (`legal_move_masking`, default off, ADR-0003) is variant-tagged in checkpoint metadata so it cannot be silently interchanged with the unmasked policy. Masking parity, if asked: crossing out illegal buttons would only give the learner the one-step legality the planner already gets by construction, never extra map knowledge.
 
 ---
 
@@ -217,7 +219,7 @@ This markdown is a faithful plain outline of the committed deck `docs/viva-prese
 
 **Visual:** embedded chart `docs/viva-slides-assets/chart-hard-large-completion-gap.png`.
 
-**Speaker notes:** Two likely causes, stated plainly. One: the learned rule-book reacts step-by-step, while the planner works out a whole route to the frontier — on a big map reacting wastes steps. Two: snapshots are picked by survivors-found first, so a snapshot can win while rarely finishing. No P1 test completion figure is published, so the chart shows none — the validation bars on the left already show the gap honestly.
+**Speaker notes:** Two likely causes, stated plainly. One: the learned rule-book reacts step-by-step, while the planner works out a whole route to the frontier — on a big map reacting wastes steps. Two: snapshots are picked by survivors-found first, so a snapshot can win while rarely finishing. Issue #23 did not publish P1 test completion at the presentation freeze, so the original chart shows none — the validation bars on the left already show the gap honestly.
 
 ---
 
@@ -237,7 +239,7 @@ This markdown is a faithful plain outline of the committed deck `docs/viva-prese
 
 **Visual:** amber OUTSIDE-THE-CONTRACT banner at the top, and 36.3% → 63.1% boxes at the bottom (in the slide text below).
 
-**Speaker notes:** Keep every label on this slide if challenged: outside the contract, validation only, legacy (pre-P1) architecture, and the older learning-rate change is in its history. Masking parity spoken answer: the planner only ever steps on known-open squares, so one-step legality is already built in for it; masking would give the learner that same legality, not extra knowledge or a planner — and bump reductions under masking are partly by construction.
+**Speaker notes:** Keep every label on this slide if challenged: outside the contract, validation only, legacy (pre-P1) architecture, and the older learning-rate change is in its history. Masking parity spoken answer: the planner only ever steps on known-open squares, so one-step legality is already built in for it; masking would give the learner that same legality, not extra knowledge or a planner — and bump reductions under masking are partly by construction. Since that historical experiment, spec #25 / ADR-0003 has permitted crossing out only as an opt-in, default-off variant (`docs/adr/0003-legal-move-masking.md`); its campaign numbers are in `docs/issue25-masked-campaign-results.md` and are not headline results on this slide.
 
 ---
 
@@ -245,7 +247,7 @@ This markdown is a faithful plain outline of the committed deck `docs/viva-prese
 
 **On the slide:**
 
-- •  1. Ask permission to cross out illegal buttons the same way in training and acting (needs a spec change).
+- •  1. Cross out illegal buttons the same way in training and acting — now permitted only as the opt-in, default-off masked variant (ADR-0003, spec #25), not in the headline runs.
 - •  2. Give the notebook a short memory — where it just came from, recent visits — cheap first; a bigger order-remembering memory only after.
 - •  3. Learn by copying the planner on practice maps first, then train as now (needs permission).
 - •  4. Add extra individual bonus points in training — last, because they can reward pointless wandering (needs permission).
@@ -253,7 +255,7 @@ This markdown is a faithful plain outline of the committed deck `docs/viva-prese
 
 **Visual:** the five ranked lines themselves (large type).
 
-**Speaker notes:** The ranking follows issue 23 exactly: masking, cheap memory then recurrent (GRU) memory, imitation pretraining, reward bonuses, completion-aware picking. Within the current rules we would also split P3 into its two pieces on top of P1, try a larger 21x21 close-up, try gentler learning rates, and run a longer-budget study. None of these is claimed as done.
+**Speaker notes:** The ranking follows issue 23 exactly: masking, cheap memory then recurrent (GRU) memory, imitation pretraining, reward bonuses, completion-aware picking. Within the current rules we would also split P3 into its two pieces on top of P1, try a larger 21x21 close-up, try gentler learning rates, and run a longer-budget study. Since issue 23, masking permission was granted only in the bounded ADR-0003 / spec #25 form (opt-in, default off; see slide 14 notes); the other items are not claimed as done.
 
 ---
 
@@ -265,7 +267,7 @@ This markdown is a faithful plain outline of the committed deck `docs/viva-prese
 - •  Learning works: bumps fell sharply and the small map is near parity, but it does not yet beat the planner.
 - •  Biggest single gain: a close-up of the drone's own notebook (P1 candidate — not the new default).
 - •  Weak spots, plainly: finishing big missions, and picking snapshots from only 30 mock-exam maps.
-- •  Reproduce: uv run pytest  ·  uv run python scripts/run_demo.py  ·  full commands in README.md
+- •  Reproduce: uv run pytest  ·  uv run python scripts/run_demo.py  ·  full commands in README.md  ·  opt-in masked variant: `docs/adr/0003-legal-move-masking.md` (headline unmasked results unchanged)
 
 **Visual:** the takeaway lines themselves (large type).
 

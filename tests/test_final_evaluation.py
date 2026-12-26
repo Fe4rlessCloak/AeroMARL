@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from aeromarl import (
+    CheckpointError,
     FINAL_EVALUATION_FORMAT,
     FINAL_EVALUATION_FORMAT_VERSION,
     run_final_evaluation,
@@ -395,15 +396,40 @@ def test_final_evaluation_validates_inputs_and_requires_checkpoints(tmp_path):
         )
 
 
-def test_final_evaluation_cli_writes_report_artifacts(tmp_path):
+@pytest.mark.parametrize("options", [{}, {"expected_legal_move_masking": True}])
+def test_final_evaluation_rejects_mixed_checkpoint_variants(tmp_path, options):
+    for seed, masked in enumerate((False, True)):
+        make_test_checkpoint(
+            tmp_path,
+            seed=seed,
+            name=f"train_default_seed_{seed}/checkpoint.pt",
+            legal_move_masking=masked,
+        )
+    with pytest.raises(CheckpointError, match="legal_move_masking"):
+        run_final_evaluation(
+            results_dir=tmp_path,
+            presets=("default",),
+            training_seeds=(0, 1),
+            scenario_count=1,
+            **options,
+        )
+
+
+@pytest.mark.parametrize("masked", [False, True])
+def test_final_evaluation_cli_writes_report_artifacts(tmp_path, masked):
     results_dir = tmp_path / "results"
-    _make_training_checkpoints(results_dir, seeds=(0,))
+    make_test_checkpoint(
+        results_dir,
+        name="train_default_seed_0/checkpoint.pt",
+        legal_move_masking=masked,
+    )
     env = os.environ.copy()
     env["MPLBACKEND"] = "Agg"
     completed = subprocess.run(
         [
             sys.executable,
             str(SCRIPT),
+            *(["--legal-move-masking"] if masked else []),
             "--results-dir",
             str(results_dir),
             "--presets",

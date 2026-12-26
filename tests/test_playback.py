@@ -312,6 +312,27 @@ def test_learned_playback_rejects_invalid_and_incompatible_checkpoints_clearly(
     assert not output_path.exists()
 
 
+def test_learned_playback_rejects_mismatched_masking_variant(tmp_path: Path):
+    from aeromarl import CheckpointError
+
+    checkpoint, _, _ = make_test_checkpoint(
+        tmp_path, preset="default", legal_move_masking=True
+    )
+    output_path = tmp_path / "should_not_exist.gif"
+
+    with pytest.raises(CheckpointError, match="legal_move_masking"):
+        run_learned_playback(
+            checkpoint,
+            preset="default",
+            seed=5000,
+            device="cpu",
+            output_path=output_path,
+            expected_legal_move_masking=False,
+        )
+    assert not output_path.exists()
+    assert not output_path.with_suffix(".json").exists()
+
+
 def test_learned_playback_cli_writes_gif_metrics_and_reports_run(tmp_path: Path):
     checkpoint, config, metadata = make_checkpoint(
         tmp_path, preset="hard_medium", name="hard_medium.pt"

@@ -1,5 +1,7 @@
 # MAPPO-style PPO with a centralized critic in PyTorch
 
+**Status:** Superseded in part by [ADR-0003](0003-legal-move-masking.md) (2026-12-27) — only the "no action masking" clause in the Decision below is superseded (legal-move masking is now permitted as an opt-in, default-off variant). All other text of this ADR remains in force.
+
 Part 2 learns cooperative search policies with **MAPPO-style parameter-sharing PPO and a centralized critic implemented directly in PyTorch** on the custom Part 1 simulator. Every drone runs the same small feedforward CNN actor on its own local observation encoding (private memory, current sensor window, normalized position, and step progress), while a separate centralized critic sees full team state during training only. Training uses raw Part 1 team rewards with GAE, PPO clipping, entropy regularization, validation-based checkpoint selection, and deterministic greedy evaluation/playback. We implement the algorithm directly on the existing `reset`/`step` environment and runner seams rather than adopting TorchRL, BenchMARL, or another RL framework.
 
 ## Context

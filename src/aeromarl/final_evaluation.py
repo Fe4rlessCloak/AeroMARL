@@ -125,8 +125,12 @@ def run_final_evaluation(
     training_seeds: Sequence[int] = DEFAULT_FINAL_EVALUATION_TRAINING_SEEDS,
     scenario_count: int = DEFAULT_TEST_SCENARIO_COUNT,
     device: str | Any = "cpu",
+    expected_legal_move_masking: bool = False,
 ) -> FinalEvaluationResult:
     """Evaluate baseline and learned checkpoints on the untouched test split.
+
+    All checkpoints must match ``expected_legal_move_masking`` (unmasked
+    by default for headline results).
 
     ``results_dir`` is the base results directory containing
     ``train_<preset>_seed_<seed>/checkpoint.pt``. Artifacts are written under
@@ -168,6 +172,7 @@ def run_final_evaluation(
             split="test",
             count=resolved_scenario_count,
             device=device,
+            expected_legal_move_masking=expected_legal_move_masking,
             results_dir=per_preset_dir,
             output_stem=f"{preset}_test_comparison",
         )

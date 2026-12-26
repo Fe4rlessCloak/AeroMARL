@@ -91,6 +91,12 @@ def build_parser() -> argparse.ArgumentParser:
             "(default: 0 1 2)"
         ),
     )
+    parser.add_argument(
+        "--legal-move-masking",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="require masked checkpoints (default: require unmasked checkpoints)",
+    )
     return parser
 
 
@@ -105,6 +111,7 @@ def main(argv: list[str] | None = None) -> int:
             training_seeds=args.training_seeds,
             scenario_count=args.scenario_count,
             device=args.device,
+            expected_legal_move_masking=args.legal_move_masking,
         )
     except (ValueError, TypeError, OSError) as error:
         parser.error(str(error))

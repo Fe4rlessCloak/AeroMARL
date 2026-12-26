@@ -9,7 +9,7 @@ A drone sees only a small local window and has its own private memory. It choose
 Key terms:
 
 - **Observation**: what a drone is allowed to know at decision time (its local sensor snapshot, private memory, position, and elapsed step fraction).
-- **Action**: one of the five moves; no action masking is applied, so illegal or colliding moves remain possible and are penalized by the simulator.
+- **Action**: one of the five moves; by default no action masking is applied, so illegal or colliding moves remain possible and are penalized by the simulator. (An opt-in, default-off masked variant — `legal_move_masking`, [ADR-0003](adr/0003-legal-move-masking.md) — is documented separately below; the default described here is unchanged.)
 - **Policy**: the rule that maps a drone's observation to a probability distribution over the five actions. Here it is a small neural network (the **actor**).
 - **Reward**: the score from the Part 1 world. It is unchanged from Part 1 and is not reshaped for learning.
 - **Episode**: one complete search from reset until all survivors are found or the step limit is reached.
@@ -125,7 +125,7 @@ Our implementation of clipped surrogate loss, value loss, entropy bonus, and the
 
 At each timestep, all drones in an environment share the same team reward and therefore the same GAE advantage `A_t`. When the stored actions are re-evaluated in a PPO minibatch, the actor produces one (recomputed) log-probability and one (recomputed) entropy per drone action. The clipped surrogate loss averages over all drone actions in the minibatch, using the broadcast shared advantage for each drone action. This matches the fact that the task is cooperative and the reward is team-level: if the team finds a survivor, every drone's action that step receives the same credit signal. The critic is trained once per environment timestep against the shared return.
 
-Because all drones share actor parameters, one optimizer updates the same network from every drone's actions. The actor output has five logits per drone and no action mask: colliding or blocked moves remain in the action space so the policy can learn to avoid them through the collision penalty.
+Because all drones share actor parameters, one optimizer updates the same network from every drone's actions. The actor output has five logits per drone and, by default, no action mask: colliding or blocked moves remain in the action space so the policy can learn to avoid them through the collision penalty. (The opt-in masked variant instead zeroes out moves that are illegal in the current sensor window, consistently in sampling, PPO updates, and greedy selection — see [ADR-0003](adr/0003-legal-move-masking.md).)
 
 ## 6. A concrete walkthrough
 
@@ -159,7 +159,7 @@ Selected validation performance can still be optimistic because the checkpoint i
 - **Does not** add inter-drone communication or shared memory; drones coordinate only indirectly through the shared policy and the world (for example, seeing another drone in the sensor window and avoiding collisions).
 - **Does not** use an RNN/GRU; the private memory map in the actor input already summarizes what a drone has observed so far.
 - **Does not** change Part 1 rules, metrics, reward weights, or the baseline explorer.
-- **Does not** mask actions, remove collisions, or add reward shaping.
+- **Does not** mask actions by default, remove collisions, or add reward shaping. (Masking exists only as the opt-in, default-off `legal_move_masking` variant in [ADR-0003](adr/0003-legal-move-masking.md); even there, masking only excludes moves illegal in the current sensor window — it does not remove simultaneous-move collisions, and the environment's rewards are unchanged.)
 - **Does not** train one generalist policy across presets; each preset has its own trained policy.
 
 For the exact hyperparameters, hardware benchmark, reproduction commands, and recorded numbers, see [`README.md`](../README.md), [`docs/part-2-training-runs.md`](part-2-training-runs.md), [`docs/part-2-evaluation.md`](part-2-evaluation.md), and [`docs/semester-project-report.md`](semester-project-report.md).

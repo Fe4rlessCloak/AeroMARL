@@ -36,6 +36,11 @@ EXPECTED_DIFFS = {
         "normalize_advantages": True,
         "separate_grad_clipping": True,
     },
+    # Originally outside the contract (#25); now opt-in under ADR-0003, default off.
+    "p1_masked.yaml": {
+        "actor_architecture": "ego",
+        "legal_move_masking": True,
+    },
 }
 
 
@@ -77,6 +82,7 @@ def test_p0_control_resolved_values():
     assert p0.critic_architecture == "legacy"
     assert p0.normalize_advantages is False
     assert p0.separate_grad_clipping is False
+    assert p0.legal_move_masking is False
     # Everything else mirrors configs/training_default.yaml.
     assert p0.preset == "default"
     assert p0.seed == 0
@@ -93,6 +99,14 @@ def test_p0_control_resolved_values():
     assert p0.validation_interval_steps == 20_000
     assert p0.validation_scenario_count == 30
     assert p0.validate_at_start is True
+
+
+def test_p1_masked_is_p1_ego_plus_masking_only():
+    p1 = load_experiment("p1_ego.yaml").to_dict()
+    masked = load_experiment("p1_masked.yaml").to_dict()
+
+    assert p1["legal_move_masking"] is False
+    assert {**p1, "legal_move_masking": True} == masked
 
 
 def test_p3_keeps_legacy_actor():
@@ -121,6 +135,7 @@ def test_committed_defaults_unchanged():
     assert defaults.critic_architecture == "legacy"
     assert defaults.normalize_advantages is False
     assert defaults.separate_grad_clipping is False
+    assert defaults.legal_move_masking is False
 
 
 def test_loader_still_rejects_unknown_yaml_keys(tmp_path: Path):

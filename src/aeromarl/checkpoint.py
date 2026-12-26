@@ -83,6 +83,7 @@ class CheckpointMetadata:
     wall_clock_seconds: float
     timestamp: str | None = None
     training_config: Mapping[str, Any] | None = None
+    legal_move_masking: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.preset, str) or not self.preset.strip():
@@ -107,6 +108,8 @@ class CheckpointMetadata:
             raise ValueError(
                 "training_config metadata must be a mapping or None"
             )
+        if not isinstance(self.legal_move_masking, bool):
+            raise ValueError("legal_move_masking must be a boolean")
         if not isinstance(self.code_commit, str) or not self.code_commit:
             raise ValueError("code_commit must be a non-empty string")
         if isinstance(self.device, torch.device):
@@ -164,6 +167,7 @@ class CheckpointMetadata:
             "environment_steps": self.environment_steps,
             "wall_clock_seconds": self.wall_clock_seconds,
             "timestamp": self.timestamp,
+            "legal_move_masking": self.legal_move_masking,
         }
 
     @classmethod
@@ -173,7 +177,10 @@ class CheckpointMetadata:
         if not isinstance(data, Mapping):
             raise ValueError("checkpoint metadata must be a mapping")
         expected_keys = {field.name for field in fields(cls)}
-        missing = expected_keys - set(data) - {"training_config"}
+        missing = expected_keys - set(data) - {
+            "training_config",
+            "legal_move_masking",
+        }
         if missing:
             raise ValueError(
                 "checkpoint metadata is missing key(s): "
@@ -253,6 +260,13 @@ def save_checkpoint(
         raise TypeError(
             "metadata must be CheckpointMetadata, a mapping, or set on policy"
         )
+    if resolved_metadata.legal_move_masking != policy.legal_move_masking:
+        raise CheckpointError(
+            "checkpoint metadata legal_move_masking="
+            f"{resolved_metadata.legal_move_masking!r} does not match "
+            f"policy legal_move_masking={policy.legal_move_masking!r}"
+        )
+    _validate_training_config_legal_move_masking_agreement(resolved_metadata)
     payload = {
         "format": CHECKPOINT_FORMAT,
         "format_version": CHECKPOINT_VERSION,
@@ -315,8 +329,46 @@ def _validate_expected_config(
 CheckpointInput = Path | str | LearnedPolicy
 
 
+def _validate_expected_legal_move_masking(
+    actual: bool, expected: bool | None
+) -> None:
+    if expected is None:
+        return
+    if not isinstance(expected, bool):
+        raise TypeError("expected_legal_move_masking must be a boolean or None")
+    if actual != expected:
+        raise CheckpointError(
+            f"checkpoint legal_move_masking={actual!r} does not match "
+            f"expected legal_move_masking={expected!r}"
+        )
+
+
+def _validate_training_config_legal_move_masking_agreement(
+    metadata: CheckpointMetadata,
+) -> None:
+    """Check embedded settings against the resolved tag (legacy default False)."""
+
+    training_config = metadata.training_config
+    if training_config is None or "legal_move_masking" not in training_config:
+        return
+    training_value = training_config["legal_move_masking"]
+    if not isinstance(training_value, bool) or training_value != (
+        metadata.legal_move_masking
+    ):
+        raise CheckpointError(
+            "checkpoint metadata legal_move_masking="
+            f"{metadata.legal_move_masking!r} does not match "
+            "training_config legal_move_masking="
+            f"{training_value!r}"
+        )
+
+
 def validate_policy_config(
-    policy: Any, config: Config, *, preset: str
+    policy: Any,
+    config: Config,
+    *,
+    preset: str,
+    expected_legal_move_masking: bool | None = None,
 ) -> None:
     """Ensure an in-memory learned policy matches the requested preset."""
 
@@ -324,6 +376,10 @@ def validate_policy_config(
         raise ValueError(
             f"learned policy environment config does not match preset "
             f"{preset!r}"
+        )
+    if isinstance(policy, LearnedPolicy):
+        _validate_expected_legal_move_masking(
+            policy.legal_move_masking, expected_legal_move_masking
         )
 
 
@@ -334,16 +390,24 @@ def resolve_checkpoint(
     config: Config,
     device: str | torch.device = "cpu",
     label: str | None = None,
+    expected_legal_move_masking: bool | None = None,
 ) -> LearnedPolicy:
     """Resolve a checkpoint path or LearnedPolicy with preset compatibility.
 
     Paths are loaded with ``expected_preset`` and ``expected_config`` checks;
     existing policies are validated in memory so evaluation and playback share
-    identical compatibility behavior.
+    identical compatibility behavior. A checkpoint's masking variant is
+    recovered from its own metadata; ``expected_legal_move_masking`` (when
+    given) must match it, otherwise :class:`CheckpointError` is raised.
     """
 
     if isinstance(checkpoint, LearnedPolicy):
-        validate_policy_config(checkpoint, config, preset=preset)
+        validate_policy_config(
+            checkpoint,
+            config,
+            preset=preset,
+            expected_legal_move_masking=expected_legal_move_masking,
+        )
         return checkpoint
     if isinstance(checkpoint, (str, Path)):
         return load_checkpoint(
@@ -351,6 +415,7 @@ def resolve_checkpoint(
             device=device,
             expected_preset=preset,
             expected_config=config,
+            expected_legal_move_masking=expected_legal_move_masking,
         )
     subject = (
         f"checkpoint {label!r}" if label is not None else "checkpoint"
@@ -451,13 +516,16 @@ def load_checkpoint(
     device: str | torch.device = "cpu",
     expected_preset: str | None = None,
     expected_config: Config | Mapping[str, Any] | None = None,
+    expected_legal_move_masking: bool | None = None,
 ) -> LearnedPolicy:
     """Load a checkpoint onto ``device`` after validating compatibility.
 
     Raises :class:`CheckpointError` for corrupt/incompatible payloads,
     architectures, weight shapes, or mismatched ``expected_preset`` /
-    ``expected_config`` values. Raises ``ValueError`` when the requested
-    device is unsupported or unavailable.
+    ``expected_config`` / ``expected_legal_move_masking`` values. Raises
+    ``ValueError`` when the requested device is unsupported or unavailable.
+    The loaded policy's masking variant follows the checkpoint metadata
+    (pre-existing checkpoints without the key load as unmasked).
     """
 
     resolved_device = resolve_device(device)
@@ -505,6 +573,7 @@ def load_checkpoint(
         raise CheckpointError(
             f"invalid checkpoint metadata: {error}"
         ) from error
+    _validate_training_config_legal_move_masking_agreement(metadata)
 
     if expected_preset is not None:
         if not isinstance(expected_preset, str):
@@ -516,6 +585,9 @@ def load_checkpoint(
             )
     if expected_config is not None:
         _validate_expected_config(env_config, expected_config)
+    _validate_expected_legal_move_masking(
+        metadata.legal_move_masking, expected_legal_move_masking
+    )
 
     actor = ActorNetwork(network_config)
     critic = CriticNetwork(network_config)
@@ -547,4 +619,5 @@ def load_checkpoint(
         network_config=network_config,
         metadata=metadata,
         device=resolved_device,
+        legal_move_masking=metadata.legal_move_masking,
     )

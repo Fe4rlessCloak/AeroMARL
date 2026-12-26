@@ -612,6 +612,7 @@ def test_experiment_threshold_table_lookup():
     det, cov, comp = DET, COV, COMP
     assert agg.experiment_threshold_for("x/p1_ego", "hard_large", det) == (0.06, agg.experiment_threshold_for("x/p1_ego", "hard_large", det)[1])
     assert agg.experiment_threshold_for("p1_ego", "hard_large", cov)[0] == 0.05
+    assert agg.experiment_threshold_for("x/p1_masked", "hard_large", det)[0] == 0.06
     assert agg.experiment_threshold_for("p2_ego_directional", "hard_large", det)[0] == 0.05
     assert agg.experiment_threshold_for("p2_ego_directional", "hard_large", comp)[0] == 0.06
     for preset in ("hard_medium", "hard_large"):

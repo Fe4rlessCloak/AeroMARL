@@ -26,6 +26,8 @@ from aeromarl.encoding import (
     CRITIC_CHANNEL_SURVIVOR_UNFOUND,
     MAX_MAP_SIZE,
     MAX_SENSOR_WINDOW,
+    MOVEMENT_NEIGHBOR_POSITIONS,
+    movement_neighbor_indices,
 )
 from aeromarl.env import DRONE_ACTIONS
 from aeromarl.validation import validate_positive_int
@@ -211,9 +213,6 @@ def _conv_output_size(size: int, stride: int = 1, padding: int = 1) -> int:
 EGO_CROP_SIZE = 15
 EGO_CONV_CHANNELS = (16, 24, 24)
 DIRECTION_EMBEDDING_DIM = 8
-# Neighbor cells in the 7x7 sensor window (center (3, 3)), in DRONE_ACTIONS
-# order: up, down, left, right (see env.DRONE_ACTIONS).
-MOVEMENT_NEIGHBOR_POSITIONS = ((2, 3), (4, 3), (3, 2), (3, 4))
 
 
 def extract_egocentric_memory_crop(
@@ -498,14 +497,7 @@ class ActorNetwork(nn.Module):
 
         # ego_directional: learned per-direction raw logits + learned stay.
         context = self.context_head(context_features)
-        rows = torch.tensor(
-            [position_[0] for position_ in MOVEMENT_NEIGHBOR_POSITIONS],
-            device=flat_sensor.device,
-        )
-        cols = torch.tensor(
-            [position_[1] for position_ in MOVEMENT_NEIGHBOR_POSITIONS],
-            device=flat_sensor.device,
-        )
+        rows, cols = movement_neighbor_indices(flat_sensor.device)
         # (B, channels, 4) -> (B, 4, channels), in DRONE_ACTIONS order.
         raw_neighbors = flat_sensor[:, :, rows, cols].permute(0, 2, 1)
         cnn_neighbors = sensor_spatial[:, :, rows, cols].permute(0, 2, 1)

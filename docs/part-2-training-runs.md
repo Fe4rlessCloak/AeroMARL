@@ -300,3 +300,31 @@ These P1 test figures are reported second, labelled as a candidate, in the
 report (§5.5); the test scenarios were never used for training, tuning, or
 checkpoint selection, and their earlier historical evaluation is disclosed
 there.
+
+## Masked variant (spec #25 / ADR-0003, after the recorded Part 2 runs)
+
+The nine runs above are the recorded, unmasked Part 2 runs and are unchanged.
+After those runs, spec #25 added legal-move masking as an **opt-in** variant
+only — `legal_move_masking: true` (`--legal-move-masking`), default **off** —
+recorded formally in [`docs/adr/0003-legal-move-masking.md`](adr/0003-legal-move-masking.md),
+which supersedes only ADR-0002's "no action masking" clause. The committed
+defaults in `configs/training_default.yaml` are unchanged: the legacy actor
+with masking off (the omitted field defaults to `false` in `TrainingConfig`).
+Unmasked P1 is the accepted campaign candidate and the incumbent for #25.
+The masked example configuration is
+`configs/experiments/p1_masked.yaml` (ego actor, otherwise identical to the P1
+configuration). When masking is enabled, moves illegal in the drone's current
+sensor window — a visible wall, a visible occupied cell, or outside the map —
+are excluded consistently in rollout sampling, PPO updates, and greedy
+selection; stay is always legal and the environment's collision semantics are
+unchanged. Masked checkpoints are variant-tagged (`legal_move_masking` in
+metadata) and loading with a mismatched variant fails clearly.
+
+The masked campaign (300,000 steps, seeds 0–2, validation-only selection) was
+accepted against the unmasked P1 incumbent, with a claimed `hard_large`
+survivor-detection gain of +0.275926 against the predeclared 0.06 threshold.
+Per-preset detection/coverage/completion numbers — and the caveat that the
+collision reduction is partly by construction, so the gains are legality
+information rather than learned collision avoidance — are in the numbers
+package, [`docs/issue25-masked-campaign-results.md`](issue25-masked-campaign-results.md).
+Headline unmasked results are unchanged.

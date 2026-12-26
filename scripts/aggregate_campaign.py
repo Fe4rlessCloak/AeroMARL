@@ -107,6 +107,9 @@ EXPERIMENT_THRESHOLDS = {
         ("hard_large", "survivor_detection_rate"): 0.06,
         ("hard_large", "exploration_coverage"): 0.05,
     },
+    "p1_masked": {
+        ("hard_large", "survivor_detection_rate"): 0.06,
+    },
     "p2_ego_directional": {
         ("hard_large", "survivor_detection_rate"): 0.05,
         ("hard_large", "mission_completion_rate"): 0.06,

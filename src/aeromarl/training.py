@@ -347,6 +347,7 @@ def run_training(
         env_config=resolved_env_config,
         network_config=resolved_requested_network_config,
         device=resolved_device,
+        legal_move_masking=resolved_config.legal_move_masking,
     )
     resolved_network_config = policy.network_config
     # Persist the effective architectures actually trained: an explicit
@@ -593,6 +594,7 @@ def run_training(
         device=device_name,
         environment_steps=best_validation.environment_steps,
         wall_clock_seconds=best_validation.wall_clock_seconds,
+        legal_move_masking=effective_config.legal_move_masking,
     )
     policy.metadata = metadata
     save_checkpoint(checkpoint_path, policy, metadata)
