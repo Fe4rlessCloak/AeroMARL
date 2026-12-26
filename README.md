@@ -21,7 +21,7 @@ Cooperative drone swarm search and rescue simulation: a configurable, seeded 2D 
 - **Checkpoints and metadata** (`src/aeromarl/checkpoint.py`): weights, architecture, environment/training configuration, preset, training seed, code commit, device, environment steps, and wall-clock time, with compatibility validation on load and device transfer.
 - **Evaluation presets and comparison harness** (`src/aeromarl/presets.py`, `src/aeromarl/evaluation.py`, `src/aeromarl/final_evaluation.py`): three fixed presets, disjoint train/validation/test seed ranges, three training seeds per preset, 100 untouched test scenarios per preset per method, all five metrics as mean ± standard deviation, excluded episode counts, and training-seed variability plots.
 - **Learned-policy playback** (`src/aeromarl/playback.py`, `scripts/run_learned_playback.py`): loads a checkpoint, runs its greedy policy for a preset/seed, writes a GIF without the baseline-only frontier-path overlay, and writes a metrics JSON file.
-- **Documentation deliverables**: this README, [`docs/rl-primer.md`](docs/rl-primer.md), [`docs/part-2-report.md`](docs/part-2-report.md), [`docs/part-2-slides.md`](docs/part-2-slides.md), [`docs/part-2-training-runs.md`](docs/part-2-training-runs.md), [`docs/part-2-evaluation.md`](docs/part-2-evaluation.md), and [`docs/adr/0002-mappo-pytorch.md`](docs/adr/0002-mappo-pytorch.md).
+- **Documentation deliverables**: this README, [`docs/rl-primer.md`](docs/rl-primer.md), [`docs/part-2-report.md`](docs/part-2-report.md), [`docs/part-2-slides.md`](docs/part-2-slides.md), [`docs/part-2-training-runs.md`](docs/part-2-training-runs.md), [`docs/part-2-evaluation.md`](docs/part-2-evaluation.md), [`docs/adr/0002-mappo-pytorch.md`](docs/adr/0002-mappo-pytorch.md), and [`docs/adr/0003-legal-move-masking.md`](docs/adr/0003-legal-move-masking.md).
 
 ## Setup with uv
 
@@ -146,12 +146,15 @@ Defaults are committed in `configs/training_default.yaml` and match `TrainingCon
 | Critic architecture | `critic_architecture` | `legacy` (also `summary`) | `--critic-architecture` |
 | Normalize advantages | `normalize_advantages` | `false` | `--normalize-advantages` / `--no-normalize-advantages` |
 | Separate gradient clipping | `separate_grad_clipping` | `false` | `--separate-grad-clipping` / `--no-separate-grad-clipping` |
+| Legal-move masking (opt-in masked variant) | `legal_move_masking` | `false` | `--legal-move-masking` / `--no-legal-move-masking` |
 
-`configs/training_default.yaml` omits the last four settings (`actor_architecture`, `critic_architecture`, `normalize_advantages`, `separate_grad_clipping`); the `TrainingConfig` dataclass defaults shown above apply when they are absent, so no YAML change is needed to keep the committed defaults.
+`configs/training_default.yaml` omits the last five settings (`actor_architecture`, `critic_architecture`, `normalize_advantages`, `separate_grad_clipping`, `legal_move_masking`); the `TrainingConfig` dataclass defaults shown above apply when they are absent, so no YAML change is needed to keep the committed defaults.
 
 `scripts/train.py` also takes `--config FILE`, `--device` (default `cuda`, required at ≥16 GB nominal VRAM for full runs; pass `--device cpu` or `--device mps` only with a tiny smoke-test step budget — full-budget CPU/MPS runs are rejected), and `--results-dir` / `--output-dir` (default `results/train_<preset>_seed_<seed>` when omitted).
 
 Each training rollout collects `num_envs × rollout_steps = 8 × 64 = 512` environment transitions; a 300,000-step run performs 586 PPO updates and 16 greedy validation checks. The reported checkpoint is selected **lexicographically by validation survivor detection rate (higher), then exploration coverage (higher), then lower mission efficiency, then earlier environment steps**. Selection uses only the 30 validation scenarios. Rewards are the raw Part 1 team reward credited identically to every drone, with no shaping. See [`docs/rl-primer.md`](docs/rl-primer.md) for the learning-method explanation and [`docs/part-2-training-runs.md`](docs/part-2-training-runs.md) for recorded benchmark details.
+
+**Opt-in masked variant (spec #25, [ADR-0003](docs/adr/0003-legal-move-masking.md)):** legal-move masking is available only as an opt-in variant, `legal_move_masking: true` (`--legal-move-masking`), as in `configs/experiments/p1_masked.yaml`; it is **default off** and the committed defaults use the unmasked policy. When enabled, moves that are illegal in the drone's current sensor window (visible wall, visible occupied cell, or outside the map) are excluded consistently in rollout sampling, PPO updates, and greedy selection; stay is always legal and the environment's collision semantics are unchanged. Masked checkpoints are variant-tagged and mismatched loads fail. The masked campaign was accepted against the unmasked P1 incumbent on validation (claimed `hard_large` detection gain +0.275926 vs the predeclared 0.06); see the numbers package, [`docs/issue25-masked-campaign-results.md`](docs/issue25-masked-campaign-results.md), for the per-preset results and the caveat that collision reduction is partly by construction. The headline unmasked results and all prior Part 2 results are unchanged.
 
 ### Optional throughput benchmark (CUDA only)
 
@@ -380,7 +383,9 @@ docs/                            Specs, ADRs, RL primer, report, slides, analysi
 - [`docs/part-2-report.md`](docs/part-2-report.md) — report-ready analysis
 - [`docs/part-2-slides.md`](docs/part-2-slides.md) — slide-by-slide presentation material
 - [`docs/adr/0001-custom-simulator-and-uv.md`](docs/adr/0001-custom-simulator-and-uv.md) — custom simulator and uv
-- [`docs/adr/0002-mappo-pytorch.md`](docs/adr/0002-mappo-pytorch.md) — MAPPO-style PPO in PyTorch
+- [`docs/adr/0002-mappo-pytorch.md`](docs/adr/0002-mappo-pytorch.md) — MAPPO-style PPO in PyTorch (no-action-masking clause superseded in part by ADR-0003)
+- [`docs/adr/0003-legal-move-masking.md`](docs/adr/0003-legal-move-masking.md) — legal-move masking as an opt-in, default-off variant (spec #25)
+- [`docs/issue25-masked-campaign-results.md`](docs/issue25-masked-campaign-results.md) — masked campaign vs P1 numbers package (spec #25)
 
 ## Run the tests
 
