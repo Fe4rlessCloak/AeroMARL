@@ -25,6 +25,10 @@ MAX_SENSOR_WINDOW = 2 * MAX_SENSOR_RADIUS + 1
 
 ACTOR_MEMORY_CHANNELS = 3
 ACTOR_SENSOR_CHANNELS = 4
+ACTOR_SENSOR_CHANNEL_WALL = 0
+ACTOR_SENSOR_CHANNEL_SURVIVOR = 1
+ACTOR_SENSOR_CHANNEL_OTHER_DRONE = 2
+ACTOR_SENSOR_CHANNEL_VALID = 3
 
 CRITIC_CHANNEL_WALL = 0
 CRITIC_CHANNEL_OPEN = 1
@@ -172,13 +176,23 @@ class ObservationEncoder:
             for sensor_col in range(sensor.shape[1]):
                 target_col = center + (left + sensor_col - col)
                 value = int(sensor[sensor_row, sensor_col])
-                sensor_tensor[3, target_row, target_col] = 1.0
+                sensor_tensor[
+                    ACTOR_SENSOR_CHANNEL_VALID, target_row, target_col
+                ] = 1.0
                 if value == CELL_WALL:
-                    sensor_tensor[0, target_row, target_col] = 1.0
+                    sensor_tensor[
+                        ACTOR_SENSOR_CHANNEL_WALL, target_row, target_col
+                    ] = 1.0
                 elif value == CELL_SURVIVOR:
-                    sensor_tensor[1, target_row, target_col] = 1.0
+                    sensor_tensor[
+                        ACTOR_SENSOR_CHANNEL_SURVIVOR, target_row, target_col
+                    ] = 1.0
                 elif value == CELL_DRONE:
-                    sensor_tensor[2, target_row, target_col] = 1.0
+                    sensor_tensor[
+                        ACTOR_SENSOR_CHANNEL_OTHER_DRONE,
+                        target_row,
+                        target_col,
+                    ] = 1.0
 
         denominator = size - 1
         if denominator > 0:

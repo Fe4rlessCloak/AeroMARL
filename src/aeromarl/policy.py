@@ -21,6 +21,9 @@ import torch
 from aeromarl.adapter import ActorBatch, CriticBatch
 from aeromarl.config import Config, load_config
 from aeromarl.encoding import (
+    ACTOR_SENSOR_CHANNEL_OTHER_DRONE,
+    ACTOR_SENSOR_CHANNEL_VALID,
+    ACTOR_SENSOR_CHANNEL_WALL,
     ACTOR_SENSOR_CHANNELS,
     MAX_MAP_SIZE,
     MAX_SENSOR_WINDOW,
@@ -36,14 +39,8 @@ from aeromarl.networks import (
 
 ACTION_COUNT = len(DRONE_ACTIONS)
 
-# Actor sensor channels (see ObservationEncoder.encode_actor):
-# (wall, survivor, other_drone, valid_window_mask).
-_SENSOR_WALL_CHANNEL = 0
-_SENSOR_OTHER_DRONE_CHANNEL = 2
-_SENSOR_VALID_CHANNEL = 3
 
-
-def _legal_move_mask(sensor: torch.Tensor) -> torch.Tensor:
+def _illegal_move_mask(sensor: torch.Tensor) -> torch.Tensor:
     """Illegal-move mask ``(..., 5)`` from a sensor window alone.
 
     A move is illegal when its neighbour cell in the current sensor window
@@ -71,9 +68,11 @@ def _legal_move_mask(sensor: torch.Tensor) -> torch.Tensor:
         [col for _row, col in MOVEMENT_NEIGHBOR_POSITIONS],
         device=sensor.device,
     )
-    valid = sensor[..., _SENSOR_VALID_CHANNEL, rows, cols] > 0.5
-    wall = sensor[..., _SENSOR_WALL_CHANNEL, rows, cols] > 0.5
-    other_drone = sensor[..., _SENSOR_OTHER_DRONE_CHANNEL, rows, cols] > 0.5
+    valid = sensor[..., ACTOR_SENSOR_CHANNEL_VALID, rows, cols] > 0.5
+    wall = sensor[..., ACTOR_SENSOR_CHANNEL_WALL, rows, cols] > 0.5
+    other_drone = sensor[
+        ..., ACTOR_SENSOR_CHANNEL_OTHER_DRONE, rows, cols
+    ] > 0.5
     illegal = (~valid) | wall | other_drone
     # No observable neighbours: pass logits through unmasked.
     illegal = illegal & valid.any(dim=-1, keepdim=True)
@@ -133,10 +132,12 @@ def sample_actions(
     *,
     generator: torch.Generator | None = None,
 ) -> ActionSample:
-    """Sample one unmasked drone action per logit row.
+    """Sample one drone action per logit row from UNMASKED ``logits``.
 
     Returns action indices, per-row log-probabilities, and per-row entropies.
-    No action masking is applied, so collisions remain possible.
+    No action masking is applied here (this function sees only logits), so
+    collisions remain possible. For a masked learned policy use
+    :meth:`LearnedPolicy.stochastic_actions`, which masks before sampling.
     """
 
     logits = _validate_logits(logits)
@@ -162,7 +163,12 @@ def sample_actions(
 
 
 def deterministic_actions(logits: torch.Tensor) -> torch.Tensor:
-    """Select reproducible greedy argmax action indices from ``logits``."""
+    """Select greedy argmax indices from UNMASKED ``logits``.
+
+    No legal-move masking is applied here. For a masked learned policy use
+    :meth:`LearnedPolicy.deterministic_action_indices`, which masks before
+    taking the argmax.
+    """
 
     logits = _validate_logits(logits)
     return logits.argmax(dim=-1)
@@ -171,7 +177,11 @@ def deterministic_actions(logits: torch.Tensor) -> torch.Tensor:
 def action_log_probs_and_entropies(
     logits: torch.Tensor, actions: torch.Tensor
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Evaluate log-probabilities and entropies for given action indices."""
+    """Evaluate UNMASKED log-probabilities/entropies for action indices.
+
+    No legal-move masking is applied here. For a masked learned policy use
+    :meth:`LearnedPolicy.evaluate_actions`, which masks before evaluating.
+    """
 
     logits = _validate_logits(logits)
     action_tensor = torch.as_tensor(actions, device=logits.device)
@@ -366,13 +376,17 @@ class LearnedPolicy:
         return self
 
     def actor_logits(self, batch: ActorBatch) -> torch.Tensor:
-        """Compute raw ``(*batch, 5)`` logits from an ``ActorBatch``.
+        """Compute raw UNMASKED ``(*batch, 5)`` logits from an ``ActorBatch``.
 
         These are the unmasked actor outputs; when ``legal_move_masking``
         is enabled, the action-selection methods below mask them (from the
         batch's sensor window) before sampling, evaluating, or taking the
-        argmax, so raw ``actor_logits`` must not be used directly for
-        action selection on a masked policy.
+        argmax. Raw ``actor_logits`` must not be used directly for action
+        selection on a masked policy: use :meth:`stochastic_actions`,
+        :meth:`deterministic_action_indices`, or :meth:`evaluate_actions`
+        instead. Passing raw logits to the module-level
+        :func:`sample_actions`, :func:`deterministic_actions`, or
+        :func:`action_log_probs_and_entropies` likewise bypasses masking.
         """
 
         return self.actor(
@@ -392,7 +406,7 @@ class LearnedPolicy:
         logits = self.actor_logits(batch)
         if not self.legal_move_masking:
             return logits
-        mask = _legal_move_mask(batch.sensor.to(logits.device))
+        mask = _illegal_move_mask(batch.sensor.to(logits.device))
         return logits.masked_fill(mask, float("-inf"))
 
     def critic_values(self, batch: CriticBatch) -> torch.Tensor:

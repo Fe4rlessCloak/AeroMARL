@@ -526,12 +526,44 @@ def test_run_validation_diagnostics_validation_seed_subset_works(diag):
     assert payload["episode_count"] == 2
 
 
+def test_run_validation_diagnostics_rejects_mismatched_masking_variant(
+    diag, tmp_path
+):
+    from aeromarl import CheckpointError
+    from support import make_test_checkpoint
+
+    checkpoint, _, _ = make_test_checkpoint(
+        tmp_path, preset="default", legal_move_masking=True
+    )
+
+    with pytest.raises(CheckpointError, match="legal_move_masking"):
+        diag["run_validation_diagnostics"](
+            checkpoint,
+            preset="default",
+            seeds=(5000,),
+            expected_legal_move_masking=False,
+        )
+
+
 def test_parser_defaults(diag):
     parser = diag["build_parser"]()
     args = parser.parse_args(["--checkpoint", "ckpt.pt"])
     assert args.preset == "default"
     assert args.device == "cpu"
     assert args.output is None
+    assert args.legal_move_masking is None
+    assert (
+        parser.parse_args(
+            ["--checkpoint", "ckpt.pt", "--legal-move-masking"]
+        ).legal_move_masking
+        is True
+    )
+    assert (
+        parser.parse_args(
+            ["--checkpoint", "ckpt.pt", "--no-legal-move-masking"]
+        ).legal_move_masking
+        is False
+    )
     with pytest.raises(SystemExit):
         parser.parse_args([])
 

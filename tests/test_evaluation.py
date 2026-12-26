@@ -442,6 +442,49 @@ def test_evaluate_comparison_validates_inputs_and_checkpoints(tmp_path):
         )
 
 
+def test_evaluate_comparison_rejects_mismatched_masking_variant(tmp_path):
+    checkpoint, _, _ = make_test_checkpoint(
+        tmp_path, preset="default", legal_move_masking=True
+    )
+
+    with pytest.raises(CheckpointError, match="legal_move_masking"):
+        evaluate_comparison(
+            {"learned": checkpoint},
+            preset="default",
+            split="validation",
+            seeds=[5000],
+            device="cpu",
+            results_dir=None,
+            expected_legal_move_masking=False,
+        )
+
+    comparison = evaluate_comparison(
+        {"learned": checkpoint},
+        preset="default",
+        split="validation",
+        seeds=[5000],
+        device="cpu",
+        results_dir=None,
+        expected_legal_move_masking=True,
+    )
+    assert comparison.methods[1].metadata.legal_move_masking is True
+
+
+def test_evaluate_policy_rejects_mismatched_masking_variant():
+    policy = LearnedPolicy(
+        env_config=preset_config("default"), legal_move_masking=True
+    )
+
+    with pytest.raises(CheckpointError, match="legal_move_masking"):
+        evaluate_policy(
+            policy,
+            preset="default",
+            split="validation",
+            seeds=[5000],
+            expected_legal_move_masking=False,
+        )
+
+
 def test_evaluate_comparison_accepts_learned_policy_for_small_device_run(
     tmp_path,
 ):

@@ -526,6 +526,7 @@ def run_validation_diagnostics(
     seeds: Sequence[int] | None = None,
     policy: Any = None,
     split: str = "validation",
+    expected_legal_move_masking: bool | None = None,
 ) -> dict[str, Any]:
     """Run ``policy`` (or a checkpoint) on validation seeds and summarize.
 
@@ -538,7 +539,9 @@ def run_validation_diagnostics(
     is resolved via :func:`aeromarl.checkpoint.resolve_checkpoint` for
     ``preset``; an explicit ``policy`` callable (used by tests) takes
     precedence and ``checkpoint`` is ignored for action selection but still
-    recorded in the summary.
+    recorded in the summary. ``expected_legal_move_masking``, when given, is
+    forwarded to checkpoint resolution (checkpoint path only) so a
+    mismatched-variant checkpoint fails before any episode runs.
     """
     if split != "validation":
         raise ValueError(
@@ -562,7 +565,11 @@ def run_validation_diagnostics(
         if checkpoint is None:
             raise ValueError("a checkpoint path is required when no policy is given")
         resolved_policy = resolve_checkpoint(
-            checkpoint, preset=preset, config=config, device=device
+            checkpoint,
+            preset=preset,
+            config=config,
+            device=device,
+            expected_legal_move_masking=expected_legal_move_masking,
         )
     else:
         resolved_policy = policy
@@ -610,6 +617,14 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="also write the JSON summary to this path (default: stdout only)",
     )
+    parser.add_argument(
+        "--legal-move-masking",
+        dest="legal_move_masking",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="require this legal-move masking variant when loading the "
+        "checkpoint (default: no variant expectation)",
+    )
     return parser
 
 
@@ -621,7 +636,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         payload = run_validation_diagnostics(
-            args.checkpoint, preset=args.preset, device=args.device
+            args.checkpoint,
+            preset=args.preset,
+            device=args.device,
+            expected_legal_move_masking=args.legal_move_masking,
         )
     except (ValueError, TypeError, OSError) as error:
         parser.error(str(error))

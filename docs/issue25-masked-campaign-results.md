@@ -157,11 +157,12 @@ column above, worst-preset deficit 0.3220 (hard_large), total deficit
 ## Tests
 
 - `tests/test_aggregate_campaign.py`: 48 passed.
-- Full suite (`uv run pytest -q`): 565 passed, 1 failed —
-  `test_load_baseline_real_summary_is_complete_evidence` fails in this
-  worktree only because it needs the gitignored artifact
-  `results/training_runs_summary.json`, which is not present in a fresh
-  worktree (it exists in the main checkout). Pre-existing and unrelated:
-  this ticket changes no code. The aggregator run above therefore
-  records `tests_passed=None` (legacy behaviour, no test-evidence flag
-  passed to the acceptance decision).
+- Full suite in the main checkout (`uv run pytest -q`): 566 passed. In a
+  fresh worktree the same run is 565 passed, 1 failed —
+  `test_load_baseline_real_summary_is_complete_evidence` fails there only
+  because it needs the gitignored artifact
+  `results/training_runs_summary.json`, which is absent in fresh
+  worktrees (it exists in the main checkout, where the test passes).
+  Pre-existing and unrelated: this ticket changes no code. The aggregator
+  run above therefore records `tests_passed=None` (legacy behaviour, no
+  test-evidence flag passed to the acceptance decision).

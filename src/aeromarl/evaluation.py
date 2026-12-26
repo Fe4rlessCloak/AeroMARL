@@ -421,16 +421,25 @@ def evaluate_policy(
     count: int | None = None,
     method: str = "policy",
     role: str = "learned",
+    expected_legal_move_masking: bool | None = None,
 ) -> MethodEvaluation:
     """Evaluate one policy on split-validated scenarios for ``preset``.
 
     ``split`` is required so evaluation always names its scenario split
     explicitly. Passing ``seeds`` validates every seed against the split and
     passing ``count`` selects a deterministic prefix of the split's range.
+    ``expected_legal_move_masking``, when given, must match a learned
+    policy's masking variant (see
+    :func:`aeromarl.checkpoint.validate_policy_config`).
     """
 
     config = preset_config(preset)
-    validate_policy_config(policy, config, preset=preset)
+    validate_policy_config(
+        policy,
+        config,
+        preset=preset,
+        expected_legal_move_masking=expected_legal_move_masking,
+    )
     resolved_seeds = _resolve_seeds(split, seeds, count)
     return _evaluate_method(
         policy,
@@ -608,6 +617,7 @@ def evaluate_comparison(
     device: str | torch.device = "cpu",
     results_dir: Path | str | None = DEFAULT_EVALUATION_RESULTS_DIR,
     output_stem: str | None = None,
+    expected_legal_move_masking: bool | None = None,
 ) -> ComparisonResult:
     """Compare the baseline explorer with one or more learned checkpoints.
 
@@ -615,6 +625,9 @@ def evaluate_comparison(
     scenario seeds with the fixed preset configuration. Learned actions use
     the greedy deterministic policy callable. Deterministic JSON/CSV artifacts
     are written under ``results_dir`` unless it is ``None``.
+    ``expected_legal_move_masking``, when given, is forwarded to checkpoint
+    resolution so mismatched-variant checkpoints (paths or in-memory
+    policies) fail instead of being silently evaluated.
     """
 
     if not isinstance(checkpoints, Mapping):
@@ -660,6 +673,7 @@ def evaluate_comparison(
             config=config,
             device=resolved_device,
             label=name,
+            expected_legal_move_masking=expected_legal_move_masking,
         )
         metadata = policy.metadata
         learned_evaluations.append(
