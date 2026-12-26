@@ -162,4 +162,4 @@ Selected validation performance can still be optimistic because the checkpoint i
 - **Does not** mask actions by default, remove collisions, or add reward shaping. (Masking exists only as the opt-in, default-off `legal_move_masking` variant in [ADR-0003](adr/0003-legal-move-masking.md); even there, masking only excludes moves illegal in the current sensor window — it does not remove simultaneous-move collisions, and the environment's rewards are unchanged.)
 - **Does not** train one generalist policy across presets; each preset has its own trained policy.
 
-For the exact hyperparameters, hardware benchmark, reproduction commands, and recorded numbers, see [`README.md`](../README.md), [`docs/part-2-training-runs.md`](part-2-training-runs.md), [`docs/part-2-evaluation.md`](part-2-evaluation.md), and [`docs/part-2-report.md`](part-2-report.md).
+For the exact hyperparameters, hardware benchmark, reproduction commands, and recorded numbers, see [`README.md`](../README.md), [`docs/part-2-training-runs.md`](part-2-training-runs.md), [`docs/part-2-evaluation.md`](part-2-evaluation.md), and [`docs/semester-project-report.md`](semester-project-report.md).

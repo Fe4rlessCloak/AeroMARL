@@ -1,6 +1,6 @@
 # Part 1 Spec — World, Baseline Explorer, and Measurements
 
-**Status:** Agreed. This spec covers the first build stage of AeroMARL only: the simulated world, a hand-written non-learning baseline explorer, measurements, and playback. Learning (PPO / MARL training) is Part 2; it is implemented in the current repository and documented in [`README.md`](../../README.md) and [`docs/part-2-report.md`](../part-2-report.md).
+**Status:** Agreed. This spec covers the first build stage of AeroMARL only: the simulated world, a hand-written non-learning baseline explorer, measurements, and playback. Learning (PPO / MARL training) is Part 2; it is implemented in the current repository and documented in [`README.md`](../../README.md) and [`docs/semester-project-report.md`](../semester-project-report.md).
 
 Related docs: [`GLOSSARY.md`](../../GLOSSARY.md) (canonical terms) and [`docs/adr/0001-custom-simulator-and-uv.md`](../adr/0001-custom-simulator-and-uv.md).
 
@@ -48,7 +48,7 @@ Part 1 is done when `uv run pytest` passes and `uv run python scripts/run_demo.p
 - **Covered cell**: an open cell that has been inside at least one drone's sensor window at least once in the episode. **Coverage** = covered open cells / all open cells.
 - At reset, each drone's starting sensor window is applied to coverage and to its private memory; no reward is given at reset.
 - **Private memory**: each drone keeps its own record of the cells it has seen (wall/open) and its own position, updated from its own sensor window at every observation. Maps/memory are not shared between drones by default. The simulator tracks full ground truth only for scoring and rendering.
-- For Part 2 compatibility, the environment exposes per-drone observation pieces: own position, the current 7 × 7 local sensor snapshot, and the drone's private memory map. The exact neural-network input encoding was fixed in Part 2 on top of these pieces (see [`docs/part-2-report.md`](../part-2-report.md), Section 1.2).
+- For Part 2 compatibility, the environment exposes per-drone observation pieces: own position, the current 7 × 7 local sensor snapshot, and the drone's private memory map. The exact neural-network input encoding was fixed in Part 2 on top of these pieces (see [`docs/semester-project-report.md`](../semester-project-report.md), Section 1.2).
 
 ## 5. Episode End and Team Reward
 

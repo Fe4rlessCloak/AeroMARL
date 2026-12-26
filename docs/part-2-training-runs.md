@@ -206,6 +206,101 @@ validation episodes, so it is undefined/NaN there). Selected validation means
 | `hard_medium` | 0.553 ± 0.092 | 0.606 ± 0.041 | 34.17 ± 5.57 |
 | `hard_large` | 0.341 ± 0.042 | 0.419 ± 0.023 | 55.00 (1 completed seed) |
 
+## P1 campaign reproduction commands
+
+The contract-clean campaign in issues #22/#23 (reported in
+`docs/semester-project-report.md` §3.3 and §5.5) is reproduced with the committed
+experiment configs and scripts below. **Honest source note:** the recorded
+campaign percentages exist only in issues #22/#23 — no campaign aggregate
+artifact is committed in this repository — so rerunning these commands
+*regenerates* the aggregates from fresh training logs; it does not recompute
+the recorded figures from committed artifacts. P1 ego
+(`configs/experiments/p1_ego.yaml`) is the accepted campaign candidate, not
+the documented default.
+
+The single change in `p1_ego.yaml` versus `p0_control.yaml` (the campaign
+control) is `actor_architecture: legacy -> ego`; both use
+`learning_rate: 0.0006` (the legacy documented default above uses 0.0003).
+All other settings match the legacy runs: 300,000 steps, 8×64, validation
+every 20,000 steps on 30 scenarios.
+
+Train P1 (3 presets × seeds 0, 1, 2 on CUDA). The run directories are grouped
+per experiment as `results/p1_ego/<preset>_seed_<seed>/`, which is the layout
+`scripts/aggregate_campaign.py` expects (it also accepts `<preset>_seed<N>`;
+keep the experiment directory name `p1_ego` — the aggregator keys its
+accepted-candidate thresholds by that name):
+
+```bash
+mkdir -p results/console_logs
+for preset in default hard_medium hard_large; do
+  for seed in 0 1 2; do
+    uv run python scripts/train.py \
+      --config configs/experiments/p1_ego.yaml \
+      --preset "$preset" --seed "$seed" --device cuda \
+      --results-dir "results/p1_ego/${preset}_seed_${seed}" \
+      > "results/console_logs/train_p1_${preset}_seed_${seed}.log" 2>&1
+  done
+done
+```
+
+Build the P0 incumbent campaign the same way, with
+`configs/experiments/p0_control.yaml` and the `results/p0_control/` layout,
+for the incumbent comparison in the aggregation step:
+
+```bash
+mkdir -p results/console_logs
+for preset in default hard_medium hard_large; do
+  for seed in 0 1 2; do
+    uv run python scripts/train.py \
+      --config configs/experiments/p0_control.yaml \
+      --preset "$preset" --seed "$seed" --device cuda \
+      --results-dir "results/p0_control/${preset}_seed_${seed}" \
+      > "results/console_logs/train_p0_${preset}_seed_${seed}.log" 2>&1
+  done
+done
+```
+
+Aggregate the validation campaign and decide Part F acceptance against the
+P0 incumbent (omit `--incumbent-dir` for candidate-only scores; only pass
+`--tests-passed` when the test suite actually passed). Part F is the
+acceptance protocol from issue #22: the deficit is the weighted shortfall
+against the Baseline explorer validation targets, and the safeguards are
+per-preset drop limits:
+
+```bash
+uv run python scripts/aggregate_campaign.py \
+  --experiment-dir results/p1_ego \
+  --incumbent-dir results/p0_control \
+  --config configs/experiments/p1_ego.yaml \
+  --output results/p1_ego/campaign_summary.json \
+  --tests-passed
+```
+
+Held-out test evaluation note: `scripts/run_final_evaluation.py` uses a
+different layout — its results root must contain
+`train_<preset>_seed_<seed>/checkpoint.pt` — so stage the nine P1 run
+directories under a separate root first (symlinks shown), then evaluate:
+
+```bash
+mkdir -p results/p1_eval_root
+for preset in default hard_medium hard_large; do
+  for seed in 0 1 2; do
+    ln -sfn "../p1_ego/${preset}_seed_${seed}" "results/p1_eval_root/train_${preset}_seed_${seed}"
+  done
+done
+uv run python scripts/run_final_evaluation.py \
+  --results-dir results/p1_eval_root \
+  --output-dir results/p1_eval_root/final_evaluation \
+  --device cpu \
+  --scenario-count 100 \
+  --training-seeds 0 1 2
+```
+
+These P1 test figures are reported second, labelled as a candidate, in the
+report (§5.5); the test scenarios were never used for training, tuning, or
+checkpoint selection, and their earlier historical evaluation is disclosed
+there.
+
 ## Masked variant (spec #25 / ADR-0003, after the recorded Part 2 runs)
 
 The nine runs above are the recorded, unmasked Part 2 runs and are unchanged.
