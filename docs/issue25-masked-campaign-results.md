@@ -154,11 +154,78 @@ column above, worst-preset deficit 0.3220 (hard_large), total deficit
   campaign artifacts outside the repo; no production code was changed
   by this ticket (the `p1_masked` threshold entry landed in #29).
 
+## One-time held-out test-split final evaluation (frozen checkpoints)
+
+This section is appended after the validation package above as the
+one-time, held-out test-split final evaluation for #25. The checkpoints
+were frozen before this evaluation: the validation-selected best
+checkpoints from the #29 masked campaign (and the #22 P1 incumbent
+campaign), evaluated as-is at code commit `79016f4` on CUDA. Test
+results played no role in checkpoint selection or any tuning —
+selection was validation-based — and this was a single evaluation run
+with no reruns. The checkpoints are training seeds 0–2, evaluated on
+100 test scenarios per preset (seeds 10000–10099) for `default`,
+`hard_medium`, and `hard_large`.
+
+Protocol/integrity:
+
+- BaselineExplorer values were freshly computed through the same
+  evaluation machinery in this run; they are identical to the #22
+  precedent values for every preset and metric.
+- Variant guard verified before any test scenario was evaluated: all
+  18 checkpoints loaded only as their intended variant (`p1_masked`
+  with masking on, P1 incumbent with masking off), and every
+  wrong-variant load raised an error. No silent cross-variant
+  evaluation occurred.
+
+Per-preset test results (means over training seeds 0–2):
+
+| Preset | System | Survivor detection | Coverage | Completion | Collision frequency | Mission efficiency |
+|---|---|---:|---:|---:|---:|---:|
+| default | masked | 0.9289 | 0.8426 | 0.8433 | 28.63 | 19.24 |
+| default | P1 incumbent | 0.7911 | 0.8032 | 0.5667 | 70.88 | 17.50 |
+| default | BaselineExplorer | 0.7967 | 0.7966 | 0.6800 | 195.46 | 24.26 |
+| hard_medium | masked | 0.9167 | 0.8411 | 0.6967 | 8.25 | 40.77 |
+| hard_medium | P1 incumbent | 0.7720 | 0.7712 | 0.3567 | 43.42 | 39.18 |
+| hard_medium | BaselineExplorer | 0.7720 | 0.7547 | 0.5600 | 175.48 | 59.86 |
+| hard_large | masked | 0.7789 | 0.7700 | 0.3400 | 15.33 | 57.48 |
+| hard_large | P1 incumbent | 0.5378 | 0.5923 | 0.0567 | 98.76 | 58.52 |
+| hard_large | BaselineExplorer | 0.7917 | 0.7725 | 0.5300 | 283.01 | 98.66 |
+
+Mission efficiency is averaged over finite per-seed means (incumbent
+`hard_large` seed 0 completed no episode, so its efficiency is `n/a`
+and omitted from that mean).
+
+Honest reading: on the held-out test split the masked variant clears
+BaselineExplorer on detection, coverage, and completion on `default`
+and `hard_medium`. On `hard_large` it does not: detection is just
+below baseline (0.7789 vs 0.7917), coverage is essentially equal
+(0.7700 vs 0.7725), and completion still trails (0.3400 vs 0.5300).
+Against the P1 incumbent, however, the masked gains remain large on
+test — `hard_large` detection is +0.2411 (0.7789 vs 0.5378).
+
+Anomaly note: the fresh incumbent's survivor detection and mission
+efficiency match the #22 precedent exactly for all 300 episodes, but
+coverage and collision frequency diverge minutely on ≤8
+episodes/seed-method (the precedent evaluation device is unrecorded;
+the largest single-episode collision difference is 288 vs 80, with the
+same steps and found count). The incumbent collision aggregates
+therefore shift slightly (98.76 fresh vs 99.38 precedent on
+`hard_large`). These values are reported as-is; the evaluation was not
+rerun.
+
+Caveat restated: as above, collision-frequency reductions are partly
+by construction — the mask removes selection of moves into visible
+walls, visible occupied cells, or out of the map by design. This test
+disclosure is the final evaluation only, after frozen validation
+selection.
+
 ## Tests
 
 - `tests/test_aggregate_campaign.py`: 48 passed.
-- Full suite in the main checkout (`uv run pytest -q`): 566 passed. In a
-  fresh worktree the same run is 565 passed, 1 failed —
+- Full suite in the main checkout (`uv run pytest -q`): 573 passed in
+  main checkout at 79016f4 (recorded at merge). In a fresh worktree the
+  same run is 572 passed, 1 failed —
   `test_load_baseline_real_summary_is_complete_evidence` fails there only
   because it needs the gitignored artifact
   `results/training_runs_summary.json`, which is absent in fresh
